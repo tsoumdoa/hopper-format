@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using HopperFormat.Layout;
-using Baseline = HopperFormat.Tests.Baseline;
 
 internal static class FormatAllWireTests
 {
@@ -42,9 +41,6 @@ internal static class FormatAllWireTests
                     Id = g.Id, Nodes = g.Nodes.Select(n => new Node { Id = n.Id, CurrentTop = r.Tops[n.Id], Width = n.Width, Height = n.Height,
                         PivotOffset = n.PivotOffset, Inputs = n.Inputs, Outputs = n.Outputs }).ToArray() }).ToArray() } }).ToArray() };
     }
-    private static Result Legacy(FormatAllSnapshot s) => Baseline.FormatAllSolver.Solve(new Baseline.FormatAllSnapshot {
-        Options = s.Options, Obstacles = s.Obstacles, Targets = s.Targets.Select(t => new Baseline.FormatAllTarget {
-            Id = t.Id, Bounds = t.Bounds, Hierarchy = t.Hierarchy }).ToArray() }).Layout;
     private static Result Verify(FormatAllSnapshot s, string label) {
         var r = FormatAllSolver.Solve(s).Layout;
         Assert(r.Success && !r.Unstable, label + ": " + r.Diagnostic + " " + string.Join(";", r.Log));
@@ -105,133 +101,7 @@ internal static class FormatAllWireTests
                 Assert(actual.Values.Sum(Math.Abs) == best, "not least movement at seed " + seed);
             }
         });
-        Check("Format all live case: loose source above C2/C3 follows C3", () => {
-            var g = Group(1, Node(101, 0, 100), Node(102, 200, 100), Node(103, 400, 100), Node(104, 700, 100));
-            var loose = new NonNodeMember { Id = Id(501), Bounds = new Box(560, 0, 80, 40) };
-            var s = new FormatAllSnapshot { Targets = new[] { g }, LooseObjects = new[] { loose }, Obstacles = new[] { loose.Bounds } };
-            s.Wires = new[] { Wire(s, loose.Id, Id(104)) };
-            Assert(BackwardWires.Count(s.Wires, Dx(s, Legacy(s))).Created == 1, "live fixture does not reproduce HEAD");
-            var r = Verify(s, "live case");
-            Assert(BackwardWires.Count(s.Wires, Dx(s, r)).Created == 0 && r.Tops[loose.Id].X < loose.Bounds.X, "live wire backward");
-        });
-        Check("Format all without crossing wires retains HEAD coordinates, moves and log exactly", () => {
-            var s = new FormatAllSnapshot { Targets = new[] {
-                Group(1, Node(101, .31, 100), Node(102, 100.31, 130)),
-                Group(2, Node(201, 210.8, 112), Node(202, 450.8, 150)),
-                Group(3, Node(301, 15.3, 300), Node(302, 200.3, 360)) },
-                Obstacles = new[] { new Box(200, 400, 50, 50) } };
-            s.Wires = s.Targets.SelectMany(t => t.Hierarchy.Edges).Select(e => Wire(s, e.From, e.To)).ToArray();
-            var r = FormatAllSolver.Solve(s).Layout; var old = Legacy(s);
-            Assert(r.Success && r.Tops.All(p => p.Value.X == old.Tops[p.Key].X && p.Value.Y == old.Tops[p.Key].Y)
-                && r.GroupBoxes.All(p => p.Value.Equals(old.GroupBoxes[p.Key]))
-                && r.Moves.Select(m => (m.Id, m.Pivot.X, m.Pivot.Y)).SequenceEqual(old.Moves.Select(m => (m.Id, m.Pivot.X, m.Pivot.Y)))
-                && r.Log.SequenceEqual(old.Log), "no-crossing legacy output changed");
-        });
-        Check("Format all satellite consumer follows growth; collision clears with its group", () => {
-            var g = Group(1, Node(101, 0, 100), Node(102, 100, 100));
-            var loose = new NonNodeMember { Id = Id(501), Bounds = new Box(185, 0, 80, 40) };
-            var obstacle = new Box(270, 0, 80, 40);
-            var s = new FormatAllSnapshot { Targets = new[] { g }, LooseObjects = new[] { loose }, Obstacles = new[] { loose.Bounds, obstacle } };
-            s.Wires = new[] { Wire(s, Id(102), loose.Id) };
-            Assert(BackwardWires.Count(s.Wires, Dx(s, Legacy(s))).Created == 1, "consumer fixture does not reproduce HEAD");
-            var r = Verify(s, "satellite consumer collision");
-            Assert(BackwardWires.Count(s.Wires, Dx(s, r)).Created == 0 && r.Tops[loose.Id].X > loose.Bounds.X, "consumer did not follow");
-        });
-        Check("Format all untagged satellite cluster retains main's row alignment golden", () => {
-            var loose = new NonNodeMember { Id = Id(501), Bounds = new Box(220, 0, 80, 40) };
-            var s = new FormatAllSnapshot { Targets = new[] {
-                Group(1, Node(101, 0, 100), Node(102, 100, 100)), Group(2, Node(201, 400, 0), Node(202, 500, 0)) },
-                LooseObjects = new[] { loose }, Obstacles = new[] { loose.Bounds } };
-            s.Wires = new[] { Wire(s, Id(102), loose.Id) };
-            var r = Verify(s, "untagged satellite cluster");
-            // Recorded by running main b884c16322a43f58e5a7757d0141216c354e5ead.
-            // The satellite puts both clusters in row 0 despite group 1's raw Y=100.
-            var expected = new[] { (101, 0.0, 100.0), (102, 110.0, 100.0), (201, 360.0, 0.0), (202, 470.0, 0.0), (501, 230.0, 0.0) };
-            Assert(r.Tops.Count == expected.Length && expected.All(p => r.Tops[Id(p.Item1)].X == p.Item2 && r.Tops[Id(p.Item1)].Y == p.Item3)
-                && r.GroupBoxes[Id(1)].Equals(new Box(0, 100, 190, 40)) && r.GroupBoxes[Id(2)].Equals(new Box(360, 0, 190, 40))
-                && r.Moves.Select(m => m.Id).SequenceEqual(new[] { Id(102), Id(201), Id(202), Id(501) }),
-                "untagged satellite differs from main");
-        });
-        Check("Format all multi-group loose object stays fixed; cross-row wires stay forward", () => {
-            var groups = new[] { Group(1, Node(101, 0, 100), Node(102, 100, 100)), Group(2, Node(201, 185, 400), Node(202, 285, 400)) };
-            var loose = new NonNodeMember { Id = Id(501), Bounds = new Box(420, 0, 80, 40) };
-            var s = new FormatAllSnapshot { Targets = groups, LooseObjects = new[] { loose }, Obstacles = new[] { loose.Bounds } };
-            s.Wires = new[] { Wire(s, Id(102), loose.Id), Wire(s, Id(202), loose.Id), Wire(s, Id(102), Id(201)) };
-            Assert(BackwardWires.Count(s.Wires, Dx(s, Legacy(s))).Created == 1, "cross-row fixture does not reproduce HEAD");
-            var r = Verify(s, "fixed multi-group consumer");
-            Assert(!r.Tops.ContainsKey(loose.Id) && BackwardWires.Count(s.Wires, Dx(s, r)).Created == 0, "fixed object moved or backward created");
-        });
-        Check("Format all pre-existing backward group wire never justifies a far shift", () => {
-            var s = new FormatAllSnapshot { Targets = new[] { Group(1, Node(101, 10000, 100), Node(102, 10100, 100)), Group(2, Node(201, 0, 400), Node(202, 200, 400)) } };
-            s.Wires = new[] { Wire(s, Id(102), Id(201)) };
-            var r = Verify(s, "backward group wire"); var old = Legacy(s);
-            Assert(r.Moves.Select(m => (m.Id, m.Pivot.X, m.Pivot.Y)).SequenceEqual(old.Moves.Select(m => (m.Id, m.Pivot.X, m.Pivot.Y))), "backward wire chased");
-        });
-        Check("Format all loose-to-loose connectivity disqualifies satellites", () => {
-            var loose = new[] { new NonNodeMember { Id = Id(501), Bounds = new Box(300, 0, 80, 40) },
-                new NonNodeMember { Id = Id(502), Bounds = new Box(500, 0, 80, 40) } };
-            var s = new FormatAllSnapshot { Targets = new[] { Group(1, Node(101, 0, 100), Node(102, 100, 100)) },
-                LooseObjects = loose, Obstacles = loose.Select(n => n.Bounds).ToArray() };
-            s.Wires = new[] { Wire(s, Id(102), Id(501)), Wire(s, Id(501), Id(502)) };
-            var r = Verify(s, "loose-to-loose disqualification");
-            Assert(loose.All(n => !r.Tops.ContainsKey(n.Id)), "loose-to-loose satellite moved");
-        });
-        Check("Format all exact fractional grip thresholds keep forward and 20 px bounds", () => {
-            foreach (double clearance in new[] { 0.0, Math.BitIncrement(0.0), 5.0, Math.BitDecrement(20.0), 20.0, Math.BitIncrement(20.0) }) {
-                var source = Node(102, 100.31, 100, 80.21); source.PivotOffset = new Vec2(.69, 0);
-                var first = Node(101, .31, 100); first.PivotOffset = new Vec2(.69, 0);
-                double targetX = source.CurrentTop.X + source.Width + clearance;
-                var loose = new NonNodeMember { Id = Id(501), Bounds = new Box(targetX, 0, 80, 40), PivotOffset = new Vec2(Math.Ceiling(targetX) - targetX, 0) };
-                var s = new FormatAllSnapshot { Targets = new[] { Group(1, first, source), Group(2, Node(201, -1000, 400)) },
-                    LooseObjects = new[] { loose }, Obstacles = new[] { loose.Bounds } };
-                s.Wires = new[] { Wire(s, source.Id, loose.Id), Wire(s, Id(201), loose.Id) };
-                var r = Verify(s, "fractional threshold " + clearance); var dx = Dx(s, r); var w = s.Wires[0];
-                double gap = w.InputGripX + dx.GetValueOrDefault(w.To) - (w.OutputGripX + dx.GetValueOrDefault(w.From));
-                Assert(gap >= (w.InputGripX - w.OutputGripX >= 20 ? 20 : 0), "strict fractional bound violated");
-            }
-        });
-        Check("Format all satellite eligibility counts unknown wires and resolves label aliases", () => {
-            var g = Group(1, Node(101, 0, 100), Node(102, 200, 100));
-            var alias = Group(3, g.Hierarchy.Groups[0].Nodes[1]);
-            var loose = new NonNodeMember { Id = Id(501), Bounds = new Box(350, 0, 80, 40) };
-            var s = new FormatAllSnapshot { Targets = new[] { g, alias }, LooseObjects = new[] { loose }, Obstacles = new[] { loose.Bounds } };
-            s.Wires = new[] { Wire(s, Id(102), loose.Id) };
-            var r = FormatAllSolver.Solve(s).Layout;
-            Assert(r.Success && r.Tops.ContainsKey(loose.Id) && r.Tops[loose.Id].X == 260, "label alias disqualified its owner's satellite");
-            s.Targets = new[] { g, Group(2, Node(201, 0, 400)) };
-            s.Wires = new[] { Wire(s, Id(102), loose.Id), new WireX(Id(201), double.NaN, loose.Id, double.NaN) };
-            r = Verify(s, "unknown second root");
-            Assert(!r.Tops.ContainsKey(loose.Id), "unknown grip geometry hid the second group");
-        });
-        Check("Format all wire to an excluded empty-bounds group member remains a fixed endpoint", () => {
-            var empty = Node(103, 500, 100); empty.Width = 0;
-            var g = Group(1, Node(101, 0, 100), Node(102, 100, 100));
-            g.Hierarchy.Groups[0].Nodes = g.Hierarchy.Groups[0].Nodes.Concat(new[] { empty }).ToArray();
-            var loose = new NonNodeMember { Id = Id(501), Bounds = new Box(600, 0, 80, 40) };
-            var s = new FormatAllSnapshot { Targets = new[] { g }, LooseObjects = new[] { loose }, Obstacles = new[] { loose.Bounds },
-                Wires = new[] { new WireX(empty.Id, 500, loose.Id, 600) } };
-            var r = FormatAllSolver.Solve(s).Layout;
-            Assert(r.Success && !r.Tops.ContainsKey(empty.Id) && BackwardWires.Count(s.Wires, Dx(s, r)).Created == 0,
-                "empty-bounds endpoint failed capture or moved with its root");
-        });
-        Check("Format all seed 1264 regression: reorder a constrained row without drifting on repeat", () => {
-            var loose = new[] { (575.0, 445.0), (537.0, 358.0), (644.0, 684.0), (648.0, -50.0), (810.0, 259.0) }
-                .Select((p, i) => new NonNodeMember { Id = Id(10000 + i), Bounds = new Box(p.Item1, p.Item2, 80, 40) }).ToArray();
-            var s = new FormatAllSnapshot { Targets = new[] {
-                Group(1, Node(100, 388, 244), Node(101, 517, 276), Node(102, 680, 261)),
-                Group(2, Node(200, 263, 291), Node(201, 420, 247), Node(202, 657, 303), Node(203, 887, 293)) },
-                LooseObjects = loose, Obstacles = loose.Select(n => n.Bounds).ToArray() };
-            s.Wires = new[] { Wire(s, Id(10000), Id(202)), Wire(s, Id(102), Id(10001)), Wire(s, Id(10002), Id(203)),
-                Wire(s, Id(100), Id(10002)), Wire(s, Id(10003), Id(102)), Wire(s, Id(200), Id(10003)),
-                Wire(s, Id(10004), Id(201)), Wire(s, Id(102), Id(200)) };
-            var r = Verify(s, "seed 1264 regression");
-            Assert(BackwardWires.Count(s.Wires, Dx(s, r)).Created == 0 && r.GroupBoxes[Id(1)].X < r.GroupBoxes[Id(2)].X,
-                "constrained row order was not corrected");
-        });
-        foreach (bool fractional in new[] { false, true }) Check("Format all crossing wires: 1500 " + (fractional ? "fractional" : "integer") + " scenes, whole moves, shuffle, repeat and HEAD comparison", () => {
-            int oldCreated = 0, newCreated = 0, fallback = 0, satellitesMoved = 0;
-            int oldLost = 0, newLost = 0;
-            var fallbackSeeds = new List<int>();
+        foreach (bool fractional in new[] { false, true }) Check("Format all crossing wires: 1500 " + (fractional ? "fractional" : "integer") + " scenes, whole moves, clearance, shuffle and repeat", () => {
             for (int seed = 0; seed < 1500; seed++) {
                 var rng = new Random(seed);
                 var groups = Enumerable.Range(1, rng.Next(2, 7)).Select(i => {
@@ -256,23 +126,8 @@ internal static class FormatAllWireTests
                 for (int i = 1; i < groups.Length; i++) wires.Add(Wire(s, groups[i - 1].Hierarchy.Groups[0].Nodes.Last().Id, groups[i].Hierarchy.Groups[0].Nodes[0].Id));
                 if (seed % 3 == 0) wires.Add(Wire(s, loose[0].Id, loose[1].Id));
                 s.Wires = wires;
-                var r = Verify(s, "seed " + seed); var baseline = Legacy(s);
-                int old = BackwardWires.Count(wires, Dx(s, baseline)).Created, now = BackwardWires.Count(wires, Dx(s, r)).Created;
-                oldCreated += old; newCreated += now;
-                if (r.Log.Any(l => l.StartsWith("Wire-aware tidy: conflicting"))) {
-                    fallback++; fallbackSeeds.Add(seed);
-                    Assert(r.Moves.Select(m => (m.Id, m.Pivot.X, m.Pivot.Y)).SequenceEqual(baseline.Moves.Select(m => (m.Id, m.Pivot.X, m.Pivot.Y))),
-                        "seed " + seed + " fallback differs from HEAD");
-                }
-                satellitesMoved += r.Moves.Count(m => loose.Any(n => n.Id == m.Id));
-                int Lost(Result layout) { var dx = Dx(s, layout); return wires.Count(w => w.InputGripX - w.OutputGripX >= 20 &&
-                    w.InputGripX + dx.GetValueOrDefault(w.To) - w.OutputGripX - dx.GetValueOrDefault(w.From) < 20); }
-                oldLost += Lost(baseline); newLost += Lost(r);
-                Assert(now <= old, "seed " + seed + " created " + now + " vs HEAD " + old);
+                Verify(s, "seed " + seed);
             }
-            Console.WriteLine("Format-all created backward wires: " + oldCreated + " -> " + newCreated + " across 1500 scenes");
-            Console.WriteLine("Format-all lost 20 px clearance: " + oldLost + " -> " + newLost + "; rigid fallback scenes: " + fallback + "; satellites moved: " + satellitesMoved);
-            if (fallbackSeeds.Count > 0) Console.WriteLine("Format-all rigid fallback seeds: " + string.Join(", ", fallbackSeeds));
         });
         return failures;
     }

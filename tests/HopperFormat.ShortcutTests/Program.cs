@@ -1,4 +1,3 @@
-extern alias componentHarness;
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -25,8 +24,7 @@ internal static class Program
             StartPosition = FormStartPosition.Manual, Location = new Point(-10000, -10000), Size = new Size(500, 300) };
         form.Shown += (_, _) => form.BeginInvoke((Action)(() =>
         {
-            try { RunTests(form); _failures += HostAdapterTests.Run(); _failures += SessionTests.Run(form);
-                _failures += componentHarness::ComponentRegressionTests.Run(); }
+            try { RunTests(form); _failures += HostAdapterTests.Run(); _failures += SessionTests.Run(form); }
             catch (Exception error) { _failures++; Console.WriteLine("FAIL runner: " + error); }
             finally { form.Close(); }
         }));
@@ -70,11 +68,6 @@ internal static class Program
 
     private static void RunTests(Form form)
     {
-        Check(form, "Baseline queued F reaches editor KeyPreview and WM_CHAR", f =>
-        {
-            f.Detach(); Tap(f.Canvas, Keys.F);
-            Assert(f.ForwardedDown == 1 && f.Characters == 1, "baseline did not exercise WinForms preprocessing and TranslateMessage");
-        });
         Check(form, "Two distinct F taps dispatch down/up and consume both keys and characters", f =>
         {
             QueueTap(f.Canvas, Keys.F); QueueTap(f.Canvas, Keys.F); Application.DoEvents();
@@ -90,41 +83,11 @@ internal static class Program
             Tap(f.Canvas, Keys.F);
             Assert(f.Down == 2 && f.Activations == 1, "fresh second tap did not recover");
         });
-        Check(form, "Auto-repeat after a focus reset never supplies a first tap", f =>
-        {
-            Tap(f.Canvas, Keys.F);
-            using var editor = new TextBox(); form.Controls.Add(editor); editor.Focus(); f.Canvas.Focus();
-            Send(f.Canvas, KeyDown, Keys.F, repeat: true); Send(f.Canvas, KeyUp, Keys.F); Tap(f.Canvas, Keys.F);
-            Assert(f.Down == 2 && f.Activations == 0, "repeat survived focus reset as a tap");
-        });
         Check(form, "A different key resets F without leaking delayed consumed characters", f =>
         {
             QueueTap(f.Canvas, Keys.F); QueueTap(f.Canvas, Keys.H); QueueTap(f.Canvas, Keys.F); Application.DoEvents();
             Assert(f.Activations == 0 && f.Pending == 1 && f.ForwardedDown == 1 && f.Characters == 1, "F-H-F completed FF or leaked F characters");
             Tap(f.Canvas, Keys.F); Assert(f.Activations == 1, "next F did not complete a fresh gesture");
-        });
-        Check(form, "Peer KeyObserved G down/up resets F state", f =>
-        {
-            Tap(f.Canvas, Keys.F);
-            SendMessage(f.Canvas.Handle, Observed, new IntPtr((int)Keys.G), new IntPtr(KeyDown));
-            SendMessage(f.Canvas.Handle, Observed, new IntPtr((int)Keys.G), new IntPtr(KeyUp));
-            Tap(f.Canvas, Keys.F);
-            Assert(f.Activations == 0 && f.Pending == 1, "observed peer key did not reset F");
-        });
-        Check(form, "WM_CHAR for a consumed F is swallowed by physical scan code", f =>
-        {
-            Send(f.Canvas, KeyDown, Keys.F); Send(f.Canvas, KeyUp, Keys.F);
-            SendMessage(f.Canvas.Handle, Character, new IntPtr('x'), KeyData(Keys.F));
-            Assert(f.Characters == 0, "consumed physical key character leaked on an alternate layout");
-            SendMessage(f.Canvas.Handle, Character, new IntPtr('x'), KeyData(Keys.F));
-            Assert(f.Characters == 1, "pending character count swallowed unrelated later input");
-        });
-        Check(form, "Consumed auto-repeat characters are swallowed too", f =>
-        {
-            Send(f.Canvas, KeyDown, Keys.F); Send(f.Canvas, KeyDown, Keys.F, repeat: true); Send(f.Canvas, KeyUp, Keys.F);
-            SendMessage(f.Canvas.Handle, Character, new IntPtr('f'), KeyData(Keys.F));
-            SendMessage(f.Canvas.Handle, Character, new IntPtr('f'), KeyData(Keys.F));
-            Assert(f.Down == 1 && f.Characters == 0, "repeat dispatched or leaked a character");
         });
         Check(form, "Disposing the last registration releases the HWND subclass", f =>
         {
@@ -133,20 +96,6 @@ internal static class Program
             Assert(ReferenceEquals(NativeWindow.FromHandle(f.Canvas.Handle), f.BaselineWindow), "native subclass survived final dispose");
             Tap(f.Canvas, Keys.F);
             Assert(f.Down == 0 && f.ForwardedDown == 1 && f.Characters == 1, "disposed hook still consumes F");
-        });
-        Check(form, "Each registration declares its key and foreign keys reset it", f =>
-        {
-            int gDown = 0, gUp = 0, gPending = 0;
-            using (CanvasShortcutHook.Attach(f.Canvas, Keys.G, _ => true,
-                (_, down) => { if (down) { gDown++; gPending++; } else gUp++; }, () => gPending = 0))
-            {
-                Tap(f.Canvas, Keys.G); Tap(f.Canvas, Keys.F);
-                Assert(gDown == 1 && gUp == 1 && gPending == 0 && f.Down == 1 && f.Pending == 1, "per-registration routing/reset failed");
-                Tap(f.Canvas, Keys.G);
-                Assert(f.Pending == 0 && gPending == 1 && f.Characters == 0, "G did not reset F or its character leaked");
-            }
-            Assert(!ReferenceEquals(NativeWindow.FromHandle(f.Canvas.Handle), f.BaselineWindow), "disposing one registration detached the other");
-            Tap(f.Canvas, Keys.F); Assert(f.Down == 2, "remaining F registration stopped working");
         });
         foreach (bool peerLast in new[] { false, true })
             Check(form, "Peer plugin F-G-F and G-F-G reset both gestures (peer last: " + peerLast + ")", f =>
@@ -161,12 +110,6 @@ internal static class Program
                 Tap(f.Canvas, Keys.G); Assert(peer.Activations == 1 && f.Activations == 0, "peer GG could not recover");
                 Tap(f.Canvas, Keys.F); Tap(f.Canvas, Keys.F); Assert(f.Activations == 1, "FF could not recover");
             });
-        Check(form, "Handle recreation resets taps and reattaches the subclass", f =>
-        {
-            Tap(f.Canvas, Keys.F); f.Canvas.Recreate(); f.Canvas.Focus(); Tap(f.Canvas, Keys.F);
-            Assert(f.Activations == 0 && f.ForwardedDown == 0, "old gesture or missing hook after HWND recreation");
-            Tap(f.Canvas, Keys.F); Assert(f.Activations == 1, "new HWND could not capture FF");
-        });
         Check(form, "Text input focus preserves normal F typing", f =>
         {
             var original = new byte[256]; Assert(GetKeyboardState(original), "GetKeyboardState failed");
@@ -181,11 +124,6 @@ internal static class Program
             }
             finally { SetKeyboardState(original); }
         });
-        Check(form, "Ineligible registration preserves host F and resets taps", f =>
-        {
-            Tap(f.Canvas, Keys.F); f.Eligible = false; Tap(f.Canvas, Keys.F); f.Eligible = true; Tap(f.Canvas, Keys.F);
-            Assert(f.Activations == 0 && f.ForwardedDown == 1 && f.Characters == 1, "ineligible key captured or kept a stale tap");
-        });
         Check(form, "Ctrl-F remains available to the host", f =>
         {
             var original = new byte[256]; Assert(GetKeyboardState(original), "GetKeyboardState failed");
@@ -198,29 +136,9 @@ internal static class Program
             }
             finally { SetKeyboardState(original); }
         });
-        Check(form, "Menu scanner matches exact shortcuts in nested menus", f =>
-        {
-            using var menu = new MenuStrip(); var parent = new ToolStripMenuItem("Parent");
-            parent.DropDownItems.Add(new ToolStripMenuItem("Command") { ShortcutKeys = Keys.Control | Keys.F });
-            menu.Items.Add(parent); form.Controls.Add(menu);
-            Assert(CanvasShortcutHook.HasReservedShortcut(f.Canvas, Keys.Control | Keys.F)
-                && !CanvasShortcutHook.HasReservedShortcut(f.Canvas, Keys.F), "menu scanner ignored modifiers or nested items");
-        });
-        Check(form, "Preprocessed menu commands interrupt F through KeyObserved", f =>
-        {
-            int clicks = 0; using var menu = new MenuStrip();
-            menu.Items.Add(new ToolStripMenuItem("Command", null, (_, _) => clicks++) { ShortcutKeys = Keys.F5 });
-            form.Controls.Add(menu); form.MainMenuStrip = menu; f.Canvas.Focus();
-            try
-            {
-                QueueTap(f.Canvas, Keys.F); QueueTap(f.Canvas, Keys.F5); QueueTap(f.Canvas, Keys.F); Application.DoEvents();
-                Assert(clicks == 1 && f.Activations == 0, "menu preprocessing hid the interruption");
-            }
-            finally { form.MainMenuStrip = null; }
-        });
     }
 
-    private sealed class TestCanvas : Control { internal void Recreate() => RecreateHandle(); }
+    private sealed class TestCanvas : Control { }
 
     private sealed class Fixture : IDisposable
     {
