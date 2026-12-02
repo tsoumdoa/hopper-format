@@ -95,7 +95,7 @@ namespace HopperFormat.Layout
             return lowX.Select((low, i) => low < highX[i] - 1e-8).All(ok => ok) && lowY < highY - 1e-8;
         }
 
-        internal static IEnumerable<Edge> VisibleLanes(Graph graph, List<Node> members, Dictionary<Guid, int> ranks)
+        private static IEnumerable<Edge> VisibleLanes(Graph graph, List<Node> members, Dictionary<Guid, int> ranks)
         {
             var ids = new HashSet<Guid>(members.Select(n => n.Id));
             foreach (var edge in graph.Edges)

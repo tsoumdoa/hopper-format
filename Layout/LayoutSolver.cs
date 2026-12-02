@@ -6,10 +6,7 @@ namespace HopperFormat.Layout
 {
     public static class LayoutSolver
     {
-        public static Result Solve(Snapshot snapshot) => Solve(snapshot, Placement.Place);
-
-        internal static Result Solve(Snapshot snapshot,
-            Func<Graph, Ordering, Dictionary<Guid, int>, double, ISet<Edge>, Dictionary<Guid, Vec2>> place)
+        public static Result Solve(Snapshot snapshot)
         {
             Graph original;
             string diagnostic;
@@ -34,9 +31,6 @@ namespace HopperFormat.Layout
                     tops = graph.Nodes.ToDictionary(n => n.Id, n => n.CurrentTop);
                     result.Ranks = fixedRanks;
                     result.Rounds = round;
-                    var visibleLanes = new HashSet<Edge>(islands.SelectMany(island =>
-                        FixedPoint.VisibleLanes(graph, island, fixedRanks)));
-                    result.LaneEdges = graph.Edges.Where(visibleLanes.Contains).ToArray();
                     int crossings = graph.Edges.Length == 0 ? 0 : islands.Sum(island =>
                         new Ordering(graph, island, fixedRanks, false).Before);
                     result.CrossingsBefore = result.CrossingsAfter = crossings;
@@ -46,7 +40,6 @@ namespace HopperFormat.Layout
                 }
                 tops = new Dictionary<Guid, Vec2>();
                 ColumnWindows.Prepare(graph, islands, ranks, roundAnchor.X);
-                var lanes = new HashSet<Edge>();
                 int before = 0, after = 0;
                 if (graph.Edges.Length == 0)
                 {
@@ -72,7 +65,7 @@ namespace HopperFormat.Layout
                         // Keep the legacy feedback phase for a single island.
                         double islandX = islandWindows || islands.Count == 1 ? ColumnWindows.OldLeft(island) :
                             island.Min(n => original.ById[n.Id].CurrentTop.X);
-                        var placed = place(graph, ordering, ranks, islandX, lanes);
+                        var placed = Placement.Place(graph, ordering, ranks, islandX);
                         if (placed == null)
                             return new Result { Success = false, Diagnostic = "Layout compaction failed: constraint cycle." };
                         before += ordering.Before;
@@ -102,7 +95,6 @@ namespace HopperFormat.Layout
                 result.Ranks = ranks;
                 if (round == 1) result.CrossingsBefore = before;
                 result.CrossingsAfter = after;
-                result.LaneEdges = graph.Edges.Where(lanes.Contains).ToArray();
                 log.Add("Round " + round + ": crossings " + before + " -> " + after + ".");
                 if (graph.Nodes.All(n => Same(n.CurrentTop, tops[n.Id]))) break;
                 if (!Graph.TryCreate(WithTops(snapshot, tops), out graph, out diagnostic))

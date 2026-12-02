@@ -7,7 +7,7 @@ namespace HopperFormat.Layout
     internal static class Placement
     {
         internal static Dictionary<Guid, Vec2> Place(Graph graph, Ordering ordering,
-            Dictionary<Guid, int> ranks, double anchorX, ISet<Edge> lanes = null)
+            Dictionary<Guid, int> ranks, double anchorX)
         {
             var columns = ordering.Columns.Select(c => new List<OrderItem>(c)).ToArray();
             var segments = ordering.Segments.Select(c => new List<Segment>(c)).ToArray();
@@ -35,10 +35,6 @@ namespace HopperFormat.Layout
                 foreach (var column in columns) column.RemoveAll(removed.Contains);
                 foreach (var pair in segments) pair.RemoveAll(s => bent.Contains(s.Edge));
             }
-            if (lanes != null)
-                foreach (var segment in segments.SelectMany(c => c).Where(s => s.From.Virtual))
-                    lanes.Add(segment.Edge);
-
             var roots = new Dictionary<OrderItem, OrderItem>();
             var offsets = new Dictionary<OrderItem, double>();
             foreach (var item in columns.SelectMany(c => c))

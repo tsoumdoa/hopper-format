@@ -126,8 +126,6 @@ namespace HopperFormat.Layout
         public int CrossingsBefore { get; set; }
         public int CrossingsAfter { get; set; }
         public bool Unstable { get; set; }
-        // Complete long-edge chains in the emitted placement, for lane diagnostics.
-        internal IReadOnlyList<Edge> LaneEdges { get; set; } = Array.Empty<Edge>();
     }
 }
 

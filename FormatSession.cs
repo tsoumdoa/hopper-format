@@ -126,8 +126,7 @@ namespace HopperFormat
                 && !CanvasShortcutHook.HasReservedShortcut(_canvas, key);
                 if (!scope) return;
                 var selected = _document.SelectedObjects().ToArray();
-                eligible = selected.Length == 0 ? GroupMembership.TopLevelGroups(_document).Any(g =>
-                    (g.NickName ?? string.Empty).IndexOf("[lock]", StringComparison.OrdinalIgnoreCase) < 0)
+                eligible = selected.Length == 0 ? GroupMembership.TopLevelGroups(_document).Any(g => !GroupMembership.IsLocked(g))
                     : selected.Any(o => SelectionSnapshot.IsNode(o) || o is Grasshopper.Kernel.Special.GH_Group);
                 if (!eligible)
                 {
