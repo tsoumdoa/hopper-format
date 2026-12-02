@@ -1,15 +1,16 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace HopperFormat
+namespace Hopper.CanvasInput
 {
+    // Canonical source for HopperFormat and HopperGroup. Each plugin compiles its
+    // own copy so the two hooks can coexist without a shared assembly dependency.
     // Subclass only the canvas HWND. Its WndProc runs before Control forwards a
     // key to the editor's KeyPreview handler (which can forward letters to Rhino).
     // An application-wide filter/hook would also intercept unrelated windows.
-    internal sealed class CanvasShortcutHook : NativeWindow
+    internal sealed partial class CanvasShortcutHook : NativeWindow
     {
         private const int KeyDown = 0x100, KeyUp = 0x101, Character = 0x102;
         private const int SystemKeyDown = 0x104, SystemKeyUp = 0x105, KillFocus = 0x8;
@@ -124,22 +125,16 @@ namespace HopperFormat
                 && Control.MouseButtons == MouseButtons.None;
         }
 
+        private bool ObservedKeyInScope(int message) =>
+            (message == KeyDown || message == KeyUp) && HasCanvasFocus();
+
         protected override void WndProc(ref Message message)
         {
             if (message.Msg == KeyObserved)
             {
                 // Other Hopper plugins can subclass this HWND too. Observe keys
                 // through every subclass before one plugin consumes the original.
-                // Thus F-G-F and G-F-G can never count as double taps.
-                var key = (Keys)message.WParam.ToInt32();
-                var scope = (message.LParam.ToInt32() == KeyDown || message.LParam.ToInt32() == KeyUp)
-                    && HasCanvasFocus();
-                foreach (var item in _registrations.ToArray())
-                    if (!scope || key != item.Key || !item.Eligible(key))
-                    {
-                        if (_pressedOwner == item) _pressedOwner = null;
-                        item.Reset();
-                    }
+                ObserveKey((Keys)message.WParam.ToInt32(), message.LParam.ToInt32());
                 base.WndProc(ref message);
                 return;
             }
@@ -148,9 +143,7 @@ namespace HopperFormat
             {
                 SendMessage(Handle, KeyObserved, message.WParam, new IntPtr(message.Msg));
                 var key = (Keys)message.WParam.ToInt32();
-                var scope = message.Msg == KeyDown && HasCanvasFocus();
-                var owner = scope
-                    ? _registrations.FirstOrDefault(registration => registration.Key == key && registration.Eligible(key)) : null;
+                var owner = message.Msg == KeyDown && HasCanvasFocus() ? FindOwner(key) : null;
                 if (owner == null)
                 {
                     Reset();
@@ -164,10 +157,13 @@ namespace HopperFormat
                     // WM_CHAR can arrive after a different queued keydown or
                     // keyup. Match physical scan codes instead of the literal
                     // letter so alternate keyboard layouts are covered too.
-                    var scan = (int)((message.LParam.ToInt64() >> 16) & 0xff);
-                    var count = Math.Max(1, (int)(message.LParam.ToInt64() & 0xffff));
-                    _pendingCharacters.TryGetValue(scan, out var pending);
-                    _pendingCharacters[scan] = (int)Math.Min(int.MaxValue, (long)pending + count);
+                    if (key == owner.Key)
+                    {
+                        var scan = (int)((message.LParam.ToInt64() >> 16) & 0xff);
+                        var count = Math.Max(1, (int)(message.LParam.ToInt64() & 0xffff));
+                        _pendingCharacters.TryGetValue(scan, out var pending);
+                        _pendingCharacters[scan] = (int)Math.Min(int.MaxValue, (long)pending + count);
+                    }
                     // Bit 30 identifies physical auto-repeat even after focus or
                     // mouse changes have reset the manager's tap state.
                     var repeated = (message.LParam.ToInt64() & (1L << 30)) != 0;
@@ -185,8 +181,7 @@ namespace HopperFormat
             {
                 SendMessage(Handle, KeyObserved, message.WParam, new IntPtr(message.Msg));
                 var key = (Keys)message.WParam.ToInt32();
-                foreach (var item in _registrations.ToArray())
-                    if (key != item.Key) item.Reset();
+                ResetForKeyUp(key);
                 if (_pressedOwner != null && key == _pressedKey)
                 {
                     var owner = _pressedOwner;
