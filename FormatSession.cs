@@ -6,6 +6,7 @@ using System.Windows.Forms;
 using Grasshopper;
 using Grasshopper.GUI.Canvas;
 using Grasshopper.Kernel;
+using Hopper.CanvasInput;
 using HopperFormat.Layout;
 
 namespace HopperFormat

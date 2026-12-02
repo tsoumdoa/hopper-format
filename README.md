@@ -159,6 +159,12 @@ The plugin builds `bin/Release/net8.0-windows/HopperFormat.gha` and
 `bin/Release/net8.0/HopperFormat.gha`. Use the Windows build on Windows and the
 plain .NET 8 build on macOS. The shortcut tests require Windows; they use an
 off-screen real WinForms control and native window messages without launching Rhino.
+
+`CanvasShortcutHook.cs` is the canonical Windows message handler shared with
+HopperGroup. Keep plugin-specific key policy in `CanvasShortcutHook.Policy.cs`.
+When updating the handler, copy the canonical file to HopperGroup and run both
+Windows shortcut suites.
+
 The solver tests run without Grasshopper or Rhino. They are seeded random
 property checks (no overlap, left-to-right wires, idempotent, deterministic, whole
 moves) rather than coordinate goldens. The shortcut project also checks apply
