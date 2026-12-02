@@ -206,7 +206,7 @@ namespace HopperFormat
                     var g = new HierarchyGroup { Id = group.InstanceGuid, Children = children.Where(c => MemberIds(c).Any()).ToArray(),
                         Nodes = direct.Where(nodeById.ContainsKey).Select(id => nodeById[id]).ToArray(),
                         NonNodes = direct.Where(nonNodes.ContainsKey).Select(id => nonNodes[id]).ToArray(),
-                        Locked = (group.NickName ?? string.Empty).IndexOf("[lock]", StringComparison.OrdinalIgnoreCase) >= 0 };
+                        Locked = GroupMembership.IsLocked(group) };
                     LayoutObject(document, group, membership);
                     g.TagSize = GroupTag.Measure(group);
                     g.Label = DescribeGroup(document, group, membership);

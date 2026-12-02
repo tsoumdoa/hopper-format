@@ -108,7 +108,7 @@ namespace HopperFormat
             {
                 var selected = new HashSet<Guid>(ids);
                 var locked = Ancestors(selected).Concat(selected.Where(Groups.ContainsKey).Select(id => Groups[id]).OrderBy(g => ObjectOrder[g.InstanceGuid]))
-                    .FirstOrDefault(group => (group.NickName ?? string.Empty).IndexOf("[lock]", StringComparison.OrdinalIgnoreCase) >= 0);
+                    .FirstOrDefault(IsLocked);
                 return locked == null ? null : $"{SelectionSnapshot.DescribeGroup(Document, locked, this)}: Selection belongs to locked group";
             }
 
@@ -125,10 +125,7 @@ namespace HopperFormat
             var contained = new HashSet<Guid>(groups.SelectMany(g => g.ObjectIDs));
             return groups.Where(g => !contained.Contains(g.InstanceGuid)).OrderBy(g => g.InstanceGuid).ToArray();
         }
-        internal static HashSet<Guid> Descendants(GH_Document document, GH_Group root) => new Index(document).Descendants(root);
-        internal static IReadOnlyList<GH_Group> Ancestors(GH_Document document, IEnumerable<Guid> ids) => new Index(document).Ancestors(ids);
-        internal static string OwnershipDiagnostic(GH_Document document, IEnumerable<Guid> ids) => new Index(document).OwnershipDiagnostic(ids);
-        internal static string LockedDiagnostic(GH_Document document, IEnumerable<Guid> ids) => new Index(document).LockedDiagnostic(ids);
-        internal static string FormatAllDiagnostic(GH_Document document, GH_Group root) => new Index(document).FormatAllDiagnostic(root);
+        internal static bool IsLocked(GH_Group group) =>
+            (group.NickName ?? string.Empty).IndexOf("[lock]", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 }
