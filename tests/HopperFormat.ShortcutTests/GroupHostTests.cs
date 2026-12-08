@@ -57,6 +57,35 @@ internal static class GroupHostTests
                 && status.Contains("pivot mismatch") && fail.Document.UndoUtil.Records.Count == 0
                 && c.Objects.All(p => p.Value.Attributes.Pivot == originals[p.Key]), "format-all rollback failed");
         });
+        Check("Blob child bulging past its parent box measures like Grasshopper and predicts host bounds", () => {
+            var d = new GH_Document();
+            var a = new TestComponent(0, 1) { NickName = "A", InitialPivot = new PointF(80, 200) };
+            var b = new TestComponent(1, 1) { NickName = "B", InitialPivot = new PointF(260, 230) };
+            var c = new TestComponent(1, 0) { NickName = "C", InitialPivot = new PointF(500, 120) };
+            var blob = new GH_Group { NickName = "Blob", Border = GH_GroupBorder.Blob, PadLeft = 14, PadTop = 60, PadRight = 14, PadBottom = 45 };
+            var parent = new GH_Group { NickName = "Parent", PadLeft = 10, PadTop = 10, PadRight = 10, PadBottom = 10 };
+            blob.ObjectIDs.AddRange(new[] { a.InstanceGuid, b.InstanceGuid });
+            parent.ObjectIDs.AddRange(new[] { blob.InstanceGuid, c.InstanceGuid });
+            TestParam.Connect(a.Params.Output[0], b.Params.Input[0]); TestParam.Connect(b.Params.Output[0], c.Params.Input[0]);
+            d.Objects.AddRange(new IGH_DocumentObject[] { a, b, c, blob, parent });
+            d.Selection.Add(parent);
+            var capture = SelectionSnapshot.Capture(d, new Options());
+            Assert(capture.Diagnostic == null, "capture refused: " + capture.Diagnostic);
+            var p = capture.Hierarchy.Groups.Single().Padding;
+            Assert(new[] { p.Left, p.Top, p.Right, p.Bottom }.All(v => Math.Abs(v - 10) < .01), "parent padding not measured against blob content");
+            var r = HierarchySolver.Solve(capture.Hierarchy);
+            Assert(r.Success && !r.Unstable, r.Diagnostic);
+            Assert(FormatApplier.Apply(d, r.Moves, capture.Objects, out var status, capture.ContainsGroups), status);
+            // Recapturing lays the groups out again, as Grasshopper does on redraw.
+            var again = HierarchySolver.Solve(SelectionSnapshot.Capture(d, new Options()).Hierarchy);
+            Assert(again.Success && !again.Unstable && again.Moves.Count == 0, "remeasured blob hierarchy is not fixed: " + again.Diagnostic);
+            foreach (var g in new[] { parent, blob }) {
+                var predicted = r.GroupBoxes[g.InstanceGuid]; var measured = g.Attributes.Bounds;
+                Assert(Math.Abs(predicted.X - measured.X) < .01 && Math.Abs(predicted.Y - measured.Y) < .01
+                    && Math.Abs(predicted.Width - measured.Width) < .01 && Math.Abs(predicted.Height - measured.Height) < .01,
+                    $"{g.NickName} predicted bounds {predicted.X},{predicted.Y} {predicted.Width}x{predicted.Height} differ from host {measured}");
+            }
+        });
         return failures;
     }
     private sealed class Fixture

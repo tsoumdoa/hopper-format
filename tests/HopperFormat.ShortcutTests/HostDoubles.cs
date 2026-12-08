@@ -166,6 +166,8 @@ namespace Grasshopper.Kernel.Special
 {
     internal sealed class GH_Panel : Grasshopper.Kernel.TestParam { }
 
+    internal enum GH_GroupBorder { None, Box, Blob, Rectangles }
+
     internal sealed class GH_Group : Grasshopper.Kernel.TestObject
     {
         private readonly List<Guid> _objectIDs = new List<Guid>();
@@ -174,15 +176,23 @@ namespace Grasshopper.Kernel.Special
         internal int CacheExpirations;
         internal Grasshopper.Kernel.GH_Document Document;
         internal float PadLeft = 10, PadTop = 20, PadRight = 12, PadBottom = 14;
+        // Blob pads stand in for an outline that bulges past what a parent measures.
+        internal GH_GroupBorder Border = GH_GroupBorder.Box;
         internal override void Layout()
         {
             if (Document == null) { base.Layout(); return; }
-            var members = Document.Objects.Where(o => ObjectIDs.Contains(o.InstanceGuid) && o.Attributes != null).ToArray();
-            if (members.Length == 0) { Attributes.Bounds = RectangleF.Empty; return; }
-            var bounds = members.Select(o => o.Attributes.Bounds).Aggregate(RectangleF.Union);
+            var boxes = ContentBoxes(0).ToArray();
+            if (boxes.Length == 0) { Attributes.Bounds = RectangleF.Empty; return; }
+            var bounds = boxes.Aggregate(RectangleF.Union);
             Attributes.Bounds = RectangleF.FromLTRB(bounds.Left - PadLeft, bounds.Top - PadTop,
                 bounds.Right + PadRight, bounds.Bottom + PadBottom);
         }
+        // Mirrors Grasshopper: blob children contribute their content, grown 10 per level.
+        private IEnumerable<RectangleF> ContentBoxes(float inflate) =>
+            Document.Objects.Where(o => ObjectIDs.Contains(o.InstanceGuid) && o.Attributes != null).SelectMany(o =>
+                o is GH_Group { Border: GH_GroupBorder.Blob } blob ? blob.ContentBoxes(inflate + 10) :
+                o.Attributes.Bounds.IsEmpty ? Enumerable.Empty<RectangleF>() :
+                new[] { RectangleF.Inflate(o.Attributes.Bounds, inflate, inflate) });
         internal void ExpireCaches() => CacheExpirations++;
     }
 }
