@@ -272,15 +272,29 @@ namespace HopperFormat.Layout
             var boxes = target.RigidGroupBoxes.ToDictionary(p => p.Key, p => p.Value);
             if (target.Hierarchy != null)
             {
-                Box? Measure(HierarchyGroup g)
+                Box Pad(Box b, Padding p) => new Box(b.X - p.Left, b.Y - p.Top, b.Width + p.Left + p.Right, b.Height + p.Top + p.Bottom);
+                Box? Content(HierarchyGroup g)
                 {
                     var content = g.Nodes.Select(n => new Box(n.CurrentTop.X, n.CurrentTop.Y, n.Width, n.Height))
-                        .Concat(g.NonNodes.Select(n => n.Bounds)).Concat(g.Children.Select(Measure).Where(b => b.HasValue).Select(b => b.Value))
+                        .Concat(g.NonNodes.Select(n => n.Bounds)).Concat(g.Children.Select(AsMember).Where(b => b.HasValue).Select(b => b.Value))
                         .Where(b => b.Width > 0 && b.Height > 0).ToArray();
                     if (content.Length == 0) return null;
-                    double x = content.Min(b => b.X) - g.Padding.Left, y = content.Min(b => b.Y) - g.Padding.Top;
-                    var box = new Box(x, y, content.Max(b => b.Right) + g.Padding.Right - x, content.Max(b => b.Bottom) + g.Padding.Bottom - y);
-                    if (!boxes.ContainsKey(g.Id)) boxes.Add(g.Id, box);
+                    double x = content.Min(b => b.X), y = content.Min(b => b.Y);
+                    return new Box(x, y, content.Max(b => b.Right) - x, content.Max(b => b.Bottom) - y);
+                }
+                // A parent sees a blob child as its content grown by MemberPadding, not as its own box.
+                Box? AsMember(HierarchyGroup g)
+                {
+                    var own = Measure(g);
+                    if (!(g.MemberPadding is Padding p)) return own;
+                    var content = Content(g);
+                    return content.HasValue ? Pad(content.Value, p) : (Box?)null;
+                }
+                Box? Measure(HierarchyGroup g)
+                {
+                    var content = Content(g);
+                    if (!content.HasValue) return null;
+                    if (!boxes.ContainsKey(g.Id)) boxes.Add(g.Id, Pad(content.Value, g.Padding));
                     return boxes[g.Id];
                 }
                 foreach (var root in target.Hierarchy.Groups) Measure(root);

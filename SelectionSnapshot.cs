@@ -11,6 +11,8 @@ namespace HopperFormat
 {
     internal sealed class SelectionSnapshot
     {
+        // Grasshopper grows a blob group's content boxes by this much per nesting level.
+        private const float BlobInflate = 10;
         internal Snapshot Snapshot { get; private set; }
         internal GroupMembership.Index Membership { get; private set; }
         internal HierarchySnapshot Hierarchy { get; private set; }
@@ -195,6 +197,14 @@ namespace HopperFormat
                 var built = new Dictionary<Guid, HierarchyGroup>();
                 IEnumerable<Guid> MemberIds(HierarchyGroup g) => g.Nodes.Select(n => n.Id).Concat(g.NonNodes.Select(n => n.Id))
                     .Concat(g.Children.SelectMany(MemberIds)).Distinct();
+                // Mirrors GH_Group.ContentBoxes: a blob child contributes its own
+                // content boxes, grown per level, instead of its blob outline.
+                IEnumerable<Box> ContentBoxes(GH_Group group, float inflate) =>
+                    membership.Members[group.InstanceGuid].Where(byId.ContainsKey).Select(id => byId[id]).SelectMany(o =>
+                        o is GH_Group child && child.Border == GH_GroupBorder.Blob ? ContentBoxes(child, inflate + BlobInflate) :
+                        o.Attributes == null || o.Attributes.Bounds.IsEmpty ? Enumerable.Empty<Box>() :
+                        new[] { new Box(o.Attributes.Bounds.X - inflate, o.Attributes.Bounds.Y - inflate,
+                            o.Attributes.Bounds.Width + 2 * inflate, o.Attributes.Bounds.Height + 2 * inflate) });
                 HierarchyGroup Build(GH_Group group)
                 {
                     if (built.TryGetValue(group.InstanceGuid, out var previous)) return previous;
@@ -206,17 +216,16 @@ namespace HopperFormat
                     var g = new HierarchyGroup { Id = group.InstanceGuid, Children = children.Where(c => MemberIds(c).Any()).ToArray(),
                         Nodes = direct.Where(nodeById.ContainsKey).Select(id => nodeById[id]).ToArray(),
                         NonNodes = direct.Where(nonNodes.ContainsKey).Select(id => nonNodes[id]).ToArray(),
-                        Locked = GroupMembership.IsLocked(group) };
+                        Locked = GroupMembership.IsLocked(group),
+                        MemberPadding = group.Border == GH_GroupBorder.Blob ? new Padding(BlobInflate, BlobInflate, BlobInflate, BlobInflate) : (Padding?)null };
                     LayoutObject(document, group, membership);
                     g.TagSize = GroupTag.Measure(group);
                     g.Label = DescribeGroup(document, group, membership);
                     if (!MemberIds(g).Any()) { built.Add(g.Id, g); return g; }
-                    // Measure padding against the same raw members the host used.
-                    // Excluded empty rectangles must not turn into expanding padding
-                    // when their measurable siblings move on a subsequent run.
-                    var envelope = membership.Members[group.InstanceGuid].Where(byId.ContainsKey).Select(id => byId[id])
-                        .Where(o => o.Attributes != null).Select(o => o.Attributes.Bounds)
-                        .Select(b => new Box(b.X, b.Y, b.Width, b.Height)).ToArray();
+                    // Measure padding against the same raw boxes Grasshopper outlines,
+                    // so excluded rectangles never turn into expanding padding.
+                    var envelope = ContentBoxes(group, 0).ToArray();
+                    if (envelope.Length == 0) throw new InvalidOperationException(g.Label + ": no measurable members.");
                     var bounds = group.Attributes.Bounds;
                     g.Padding = new Padding(envelope.Min(b => b.X) - bounds.Left, envelope.Min(b => b.Y) - bounds.Top,
                         bounds.Right - envelope.Max(b => b.Right), bounds.Bottom - envelope.Max(b => b.Bottom));

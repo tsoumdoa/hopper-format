@@ -21,6 +21,10 @@ namespace HopperFormat.Layout
         public IReadOnlyList<HierarchyGroup> Children { get; set; } = Array.Empty<HierarchyGroup>();
         public IReadOnlyList<NonNodeMember> NonNodes { get; set; } = Array.Empty<NonNodeMember>();
         public Padding Padding { get; set; }
+        // When set, a parent measures this group as its content envelope grown by
+        // this padding instead of its own box. Grasshopper does this for blob
+        // outlines, which may bulge past the parent's box.
+        public Padding? MemberPadding { get; set; }
         // Balloon width and total height above the raw box, including its pointer.
         public Vec2 TagSize { get; set; }
         public bool Locked { get; set; }
@@ -153,6 +157,8 @@ namespace HopperFormat.Layout
                 var p = group.Padding;
                 if (new[] { p.Left, p.Top, p.Right, p.Bottom }.Any(v => !Graph.Finite(v) || v < 0))
                     throw new InvalidOperationException(group.Label + ": invalid padding.");
+                if (group.MemberPadding is Padding m && new[] { m.Left, m.Top, m.Right, m.Bottom }.Any(v => !Graph.Finite(v) || v < 0))
+                    throw new InvalidOperationException(group.Label + ": invalid member padding.");
                 if (new[] { group.TagSize.X, group.TagSize.Y }.Any(v => !Graph.Finite(v) || v < 0))
                     throw new InvalidOperationException(group.Label + ": invalid tag size.");
                 groups.Add(group.Id, group);
@@ -217,9 +223,14 @@ namespace HopperFormat.Layout
             {
                 foreach (var child in MeasurableChildren(g)) OriginalBox(child);
                 if (members[g.Id].Count == 0) return default;
-                var content = Envelope(PhysicalIds(g).Select(ObjectBox).Concat(MeasurableChildren(g).Select(c => originalBoxes[c.Id])));
-                return originalBoxes[g.Id] = Pad(content, g.Padding);
+                return originalBoxes[g.Id] = Pad(Content(g, originalBoxes), g.Padding);
             }
+            // The envelope a group's padding is measured against: its physical
+            // members plus each child as its parent sees it.
+            private Box Content(HierarchyGroup g, Dictionary<Guid, Box> source) =>
+                Envelope(PhysicalIds(g).Select(ObjectBox).Concat(MeasurableChildren(g).Select(c => MemberBox(c, source))));
+            private Box MemberBox(HierarchyGroup g, Dictionary<Guid, Box> source) =>
+                g.MemberPadding is Padding p ? Pad(Content(g, source), p) : source[g.Id];
             private IEnumerable<HierarchyGroup> MeasurableChildren(HierarchyGroup g) => g.Children.Where(c => members[c.Id].Count > 0);
             private Box Footprint(HierarchyGroup g, IReadOnlyDictionary<Guid, Box> rawBoxes)
             {
@@ -378,8 +389,7 @@ namespace HopperFormat.Layout
             {
                 foreach (var child in MeasurableChildren(g)) RefreshBox(child);
                 if (members[g.Id].Count == 0) return default;
-                return boxes[g.Id] = Pad(Envelope(PhysicalIds(g).Select(ObjectBox)
-                    .Concat(MeasurableChildren(g).Select(c => boxes[c.Id]))), g.Padding);
+                return boxes[g.Id] = Pad(Content(g, boxes), g.Padding);
             }
             private Unit NodeUnit(Node n) => new Unit { Node = new Node { Id = n.Id, Label = n.Label, Kind = n.Kind,
                 Width = n.Width, Height = n.Height, CurrentTop = tops[n.Id], PivotOffset = n.PivotOffset,

@@ -30,7 +30,7 @@ internal static class HierarchyTests
     private static HierarchySnapshot Applied(HierarchySnapshot s, Result r, Random shuffle = null)
     {
         T[] Order<T>(IEnumerable<T> items) => shuffle == null ? items.ToArray() : items.OrderBy(_ => shuffle.Next()).ToArray();
-        HierarchyGroup Copy(HierarchyGroup g) => new HierarchyGroup { Id = g.Id, Label = g.Label, Padding = g.Padding, Locked = g.Locked, TagSize = g.TagSize,
+        HierarchyGroup Copy(HierarchyGroup g) => new HierarchyGroup { Id = g.Id, Label = g.Label, Padding = g.Padding, MemberPadding = g.MemberPadding, Locked = g.Locked, TagSize = g.TagSize,
             Nodes = Order(g.Nodes.Select(n => AppliedNode(n, r))), Children = Order(g.Children.Select(Copy)),
             NonNodes = Order(g.NonNodes.Select(n => new NonNodeMember { Id = n.Id, Label = n.Label, PivotOffset = n.PivotOffset,
                 Bounds = new Box(r.Tops[n.Id].X, r.Tops[n.Id].Y, n.Bounds.Width, n.Bounds.Height) })) };
@@ -152,7 +152,8 @@ internal static class HierarchyTests
         {
             var box = r.GroupBoxes[g.Id];
             foreach (var n in Nodes(g)) { var b = B(n); Assert(b.X >= box.X - 1e-7 && b.Y >= box.Y - 1e-7 && b.Right <= box.Right + 1e-7 && b.Bottom <= box.Bottom + 1e-7, "node outside group"); }
-            foreach (var child in g.Children) { var b = r.GroupBoxes[child.Id]; Assert(b.X >= box.X - 1e-7 && b.Y >= box.Y - 1e-7 && b.Right <= box.Right + 1e-7 && b.Bottom <= box.Bottom + 1e-7, "child box outside parent"); }
+            // A blob child's outline may bulge past its parent; its nodes may not.
+            foreach (var child in g.Children.Where(c => c.MemberPadding == null)) { var b = r.GroupBoxes[child.Id]; Assert(b.X >= box.X - 1e-7 && b.Y >= box.Y - 1e-7 && b.Right <= box.Right + 1e-7 && b.Bottom <= box.Bottom + 1e-7, "child box outside parent"); }
             foreach (var n in g.NonNodes) { var t = r.Tops[n.Id]; Assert(t.X >= box.X && t.Y >= box.Y && t.X + n.Bounds.Width <= box.Right && t.Y + n.Bounds.Height <= box.Bottom, "scribble outside group"); }
             var real = g.Children.Where(c => !SeeThrough(c)).ToArray();
             var indirect = new HashSet<Guid>(g.Children.SelectMany(Nodes).Select(n => n.Id));
@@ -164,6 +165,8 @@ internal static class HierarchyTests
     private static HierarchySnapshot RandomTree(int seed)
     {
         var random = new Random(seed); int id = 0, gid = 10000, mid = 20000;
+        // Separate stream, so blob children leave the other seeded trees unchanged.
+        var blobs = new Random(seed * 7919 + 1);
         var all = new List<Node>();
         Node Make() {
             var n = N(++id, random.Next(-100, 700) + random.NextDouble(), random.Next(-100, 500) + random.NextDouble(),
@@ -179,6 +182,12 @@ internal static class HierarchyTests
             var children = new List<HierarchyGroup>(); var direct = new List<Node>();
             int count = random.Next(1, 5);
             for (int i = 0; i < count; i++) { if (depth > 0 && random.Next(3) == 0) children.Add(Build(depth - 1)); else direct.Add(Make()); }
+            foreach (var child in children.Where(_ => blobs.Next(3) == 0))
+            {
+                // A blob outline bulges well past the content its parent measures.
+                child.MemberPadding = new Padding(10, 10, 10, 10);
+                child.Padding = new Padding(10 + blobs.Next(20), 30 + blobs.Next(40), 10 + blobs.Next(20), 30 + blobs.Next(40));
+            }
             var g = G(++gid, direct.ToArray(), children.ToArray());
             g.Padding = new Padding(8 + random.NextDouble(), 18 + random.NextDouble(), 12 + random.NextDouble(), 14 + random.NextDouble());
             if (random.Next(4) == 0)
