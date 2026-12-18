@@ -1,16 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace HopperFormat.Layout
 {
     internal static class FixedPoint
     {
-        internal static bool TryMatch(Graph graph, Vec2 anchor, out Dictionary<Guid, int> ranks)
-        {
-            return TryMatch(graph, anchor, out ranks, out _, out _, out _);
-        }
-
         internal static bool TryMatch(Graph graph, Vec2 anchor, out Dictionary<Guid, int> ranks,
             out List<List<Node>> islands, out Dictionary<Guid, int> assignedRanks)
         {
@@ -24,12 +18,7 @@ namespace HopperFormat.Layout
             islands = Ranking.Assign(graph, out assignedRanks, out bool hasOrphans);
             ranks = assignedRanks;
             if (!HasIntegralPivots(graph)) return false;
-            if (Matches(graph, islands, ranks, anchor, out bool prepared1))
-            {
-                windowsPrepared = prepared1;
-                return true;
-            }
-            windowsPrepared = prepared1;
+            if (Matches(graph, islands, ranks, anchor, out windowsPrepared)) return true;
             if (!hasOrphans) return false;
             var recoveredIslands = Ranking.Assign(graph, out ranks, out _, true);
             bool ranksChanged = false;
@@ -61,15 +50,10 @@ namespace HopperFormat.Layout
         // Recover only visible rigid structure. Bent long wires leave no virtual
         // positions to reconstruct, and accidental level wires can join several
         // alignment chains into one group. No alignment priorities are replayed.
-        internal static bool Matches(Graph graph, List<List<Node>> islands,
-            Dictionary<Guid, int> ranks, Vec2 anchor)
-            => Matches(graph, islands, ranks, anchor, out _);
-
         private static bool Matches(Graph graph, List<List<Node>> islands,
             Dictionary<Guid, int> ranks, Vec2 anchor, out bool windowsPrepared)
         {
             windowsPrepared = false;
-            if (!HasIntegralPivots(graph)) return false;
             int nodeCount = graph.Nodes.Length;
             var nodes = graph.Nodes;
             double lowY = -0.5, highY = 0.5;

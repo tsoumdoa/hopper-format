@@ -599,6 +599,9 @@ namespace HopperFormat.Layout
                 }
                 if (units.Length > 1 || snapshot.Groups.Count == 0)
                     SolveLevel(units, anchor, "Selection", true, null);
+                else if (roots.Count > 1)
+                    // A later root may have moved a shared node after its label was measured.
+                    RefreshBoxes();
                 LogNoteOverlaps();
                 var sortedTops = new SortedDictionary<Guid, Vec2>(tops);
                 var moves = new List<Move>();

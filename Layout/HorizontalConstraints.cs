@@ -45,96 +45,60 @@ namespace HopperFormat.Layout
             // Parallel unbounded (from, to) bounds are dominated by their tightest
             // ceiling gap; keeping that unique arc produces identical relaxations.
             const long infinite = long.MaxValue / 4;
-            Arc[] arcs;
-            int arcCount;
-            if (n <= 64)
+            // Use a dense table for small inputs and sorted keys for larger
+            // ones. Both enumerate constraints in (from, to) order.
+            int cells = n <= 64 ? n * n : 0;
+            Span<double> dense = cells <= 1024 ? stackalloc double[cells] : new double[cells];
+            dense.Fill(double.NegativeInfinity);
+            var sparse = cells == 0 ? new Dictionary<(int From, int To), double>() : null;
+            int count = 0;
+            foreach (var b in bounds)
             {
-                int matLen = n * n;
-                Span<double> mat = matLen <= 1024 ? stackalloc double[matLen] : new double[matLen];
-                mat.Fill(double.NegativeInfinity);
-                int dCount = 0;
-                foreach (var b in bounds)
+                int from = index[b.From], to = index[b.To];
+                double gap = Math.Ceiling(b.Gap);
+                if (from == to)
                 {
-                    int from = index[b.From], to = index[b.To];
-                    double ceilGap = Math.Ceiling(b.Gap);
-                    if (from == to)
-                    {
-                        if (ceilGap > 0) return null;
-                        continue;
-                    }
-                    int cell = from * n + to;
-                    if (mat[cell] == double.NegativeInfinity) { mat[cell] = ceilGap; dCount++; }
-                    else if (ceilGap > mat[cell]) mat[cell] = ceilGap;
+                    if (gap > 0) return null;
+                    continue;
                 }
-                arcCount = (dCount + 2 * (n - 1)) * 2;
-                arcs = new Arc[arcCount];
-                int arcPos = 0;
-                for (int from = 0; from < n; from++)
+                if (sparse == null)
                 {
-                    int rowBase = from * n;
+                    ref double current = ref dense[from * n + to];
+                    if (current == double.NegativeInfinity) count++;
+                    if (gap > current) current = gap;
+                }
+                else if (!sparse.TryGetValue((from, to), out double previousGap) || gap > previousGap)
+                    sparse[(from, to)] = gap;
+            }
+
+            var arcs = new Arc[((sparse?.Count ?? count) + 2 * (n - 1)) * 2];
+            int arcCount = 0;
+            void Add(int from, int to, double cost, long capacity)
+            {
+                int a = arcCount;
+                arcs[arcCount++] = new Arc { From = from, To = to, Cost = cost, Capacity = capacity,
+                    Unbounded = capacity == infinite, Reverse = a + 1 };
+                arcs[arcCount++] = new Arc { From = to, To = from, Cost = -cost, Reverse = a };
+            }
+            if (sparse == null)
+            {
+                for (int from = 0; from < n; from++)
                     for (int to = 0; to < n; to++)
                     {
-                        double ceilGap = mat[rowBase + to];
-                        if (ceilGap == double.NegativeInfinity) continue;
-                        int a = arcPos;
-                        arcs[arcPos++] = new Arc { From = from, To = to, Cost = -ceilGap, Capacity = infinite, Unbounded = true, Reverse = a + 1 };
-                        arcs[arcPos++] = new Arc { From = to, To = from, Cost = ceilGap, Capacity = 0, Unbounded = false, Reverse = a };
+                        double gap = dense[from * n + to];
+                        if (gap != double.NegativeInfinity) Add(from, to, -gap, infinite);
                     }
-                }
-                for (int i = 1; i < n; i++)
-                {
-                    int a0 = arcPos;
-                    arcs[arcPos++] = new Arc { From = 0, To = i, Cost = 0, Capacity = 1, Unbounded = false, Reverse = a0 + 1 };
-                    arcs[arcPos++] = new Arc { From = i, To = 0, Cost = 0, Capacity = 0, Unbounded = false, Reverse = a0 };
-                    int a1 = arcPos;
-                    arcs[arcPos++] = new Arc { From = i, To = 0, Cost = 0, Capacity = 1, Unbounded = false, Reverse = a1 + 1 };
-                    arcs[arcPos++] = new Arc { From = 0, To = i, Cost = 0, Capacity = 0, Unbounded = false, Reverse = a1 };
-                }
             }
             else
             {
-                var bestBound = new Dictionary<long, double>();
-                foreach (var b in bounds)
-                {
-                    int from = index[b.From], to = index[b.To];
-                    double ceilGap = Math.Ceiling(b.Gap);
-                    if (from == to)
-                    {
-                        if (ceilGap > 0) return null;
-                        continue;
-                    }
-                    long key = ((long)from << 32) | (uint)to;
-                    if (!bestBound.TryGetValue(key, out double cur) || ceilGap > cur)
-                        bestBound[key] = ceilGap;
-                }
-                var dedup = new (int From, int To, double CeilGap)[bestBound.Count];
-                int dCount = 0;
-                foreach (var p in bestBound)
-                    dedup[dCount++] = ((int)(p.Key >> 32), (int)(uint)p.Key, p.Value);
-                Array.Sort(dedup, (a, b) =>
-                {
-                    int c = a.From.CompareTo(b.From);
-                    return c != 0 ? c : a.To.CompareTo(b.To);
-                });
-
-                arcCount = (dCount + 2 * (n - 1)) * 2;
-                arcs = new Arc[arcCount];
-                int arcPos = 0;
-                for (int i = 0; i < dCount; i++)
-                {
-                    int a = arcPos;
-                    arcs[arcPos++] = new Arc { From = dedup[i].From, To = dedup[i].To, Cost = -dedup[i].CeilGap, Capacity = infinite, Unbounded = true, Reverse = a + 1 };
-                    arcs[arcPos++] = new Arc { From = dedup[i].To, To = dedup[i].From, Cost = dedup[i].CeilGap, Capacity = 0, Unbounded = false, Reverse = a };
-                }
-                for (int i = 1; i < n; i++)
-                {
-                    int a0 = arcPos;
-                    arcs[arcPos++] = new Arc { From = 0, To = i, Cost = 0, Capacity = 1, Unbounded = false, Reverse = a0 + 1 };
-                    arcs[arcPos++] = new Arc { From = i, To = 0, Cost = 0, Capacity = 0, Unbounded = false, Reverse = a0 };
-                    int a1 = arcPos;
-                    arcs[arcPos++] = new Arc { From = i, To = 0, Cost = 0, Capacity = 1, Unbounded = false, Reverse = a1 + 1 };
-                    arcs[arcPos++] = new Arc { From = 0, To = i, Cost = 0, Capacity = 0, Unbounded = false, Reverse = a1 };
-                }
+                var pairs = sparse.Keys.ToArray();
+                Array.Sort(pairs);
+                foreach (var pair in pairs) Add(pair.From, pair.To, -sparse[pair], infinite);
+            }
+            for (int i = 1; i < n; i++)
+            {
+                Add(0, i, 0, 1);
+                Add(i, 0, 0, 1);
             }
 
             var distance = new double[n];

@@ -42,6 +42,23 @@ internal static class HierarchyTests
     { var again = Solve(Applied(s, r)); Assert(again.Moves.Count == 0, "second FF moved " + string.Join(",", again.Moves.Select(m => m.Id + "=" + m.Pivot.X + "," + m.Pivot.Y + " (top delta " + (again.Tops[m.Id].X - r.Tops[m.Id].X) + "," + (again.Tops[m.Id].Y - r.Tops[m.Id].Y) + ")"))); }
     internal static int Run()
     {
+        Check("A shared label follows its node when selected roots collapse to one unit", () => {
+            foreach (int labelId in new[] { 99, 101 })
+            {
+                var a = N(1);
+                var b = N(2, 500, 200);
+                var label = G(labelId, new[] { b });
+                var owner = G(100, new[] { a, b });
+                var result = Solve(new HierarchySnapshot { Groups = new[] { label, owner }, Edges = new[] { E(a, b) } });
+                var top = result.Tops[b.Id];
+                Assert(top.X != b.CurrentTop.X && top.Y != b.CurrentTop.Y, "fixture must move the shared node");
+                foreach (var box in new[] { result.GroupBoxes[label.Id], result.GroupFootprints[label.Id] })
+                {
+                    Near(box.X, top.X - label.Padding.Left, "shared label X");
+                    Near(box.Y, top.Y - label.Padding.Top, "shared label Y");
+                }
+            }
+        });
         Check("Random hierarchy recovery: 300 seeds, contracted children, label overlaps and empty descendants", () => {
             for (int seed = 0; seed < 300; seed++) {
                 var random = new Random(seed);
@@ -162,7 +179,7 @@ internal static class HierarchyTests
         }
         Apart(s.Groups.Select(g => SeeThrough(g) ? B(Nodes(g).Single()) : r.GroupBoxes[g.Id]).Concat(s.LooseNodes.Select(B)).ToArray());
     }
-    private static HierarchySnapshot RandomTree(int seed)
+    internal static HierarchySnapshot RandomTree(int seed)
     {
         var random = new Random(seed); int id = 0, gid = 10000, mid = 20000;
         // Separate stream, so blob children leave the other seeded trees unchanged.

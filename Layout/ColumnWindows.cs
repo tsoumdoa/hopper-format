@@ -1,7 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
-using System.Linq;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace HopperFormat.Layout
@@ -10,22 +10,13 @@ namespace HopperFormat.Layout
     // Every island measures movement from its own current emitted left edge.
     internal static class ColumnWindows
     {
+        // Limit temporary solver storage independently of the host's heap.
+        private const long MaxWorkspaceBytes = 256L * 1024 * 1024;
         internal const double MaxStretch = 150;
         internal const double MinClearance = 20;
         private const double Scale = 1048576; // exact binary subunits, never emitted as pivots
         private const double InvScale = 1.0 / Scale; // exact IEEE-754 power of two
-        private const long Cap = 150 * 1048576L;
-
-        internal static bool HasOutsideX(Graph graph) => graph.HasOutsideX;
-
-        internal static bool HasOutsideX(Graph graph, IEnumerable<Node> island)
-        {
-            var outside = graph.OutsideXNodes;
-            if (outside == null) return false;
-            foreach (var n in island)
-                if (outside.Contains(n.Id)) return true;
-            return false;
-        }
+        private const long Cap = (long)(MaxStretch * Scale);
 
         internal static bool HasOutsideX(Graph graph, List<Node> island)
         {
@@ -38,7 +29,6 @@ namespace HopperFormat.Layout
 
         // Only emitted node tops define the old edge. Do not add widths,
         // alignment edges, group padding or raw (unrounded) column positions.
-        internal static double OldLeft(IEnumerable<Node> island) => island.Min(n => n.CurrentTop.X);
         internal static double OldLeft(List<Node> island)
         {
             double min = island[0].CurrentTop.X;
@@ -102,6 +92,69 @@ namespace HopperFormat.Layout
                 }
         }
 
+        internal sealed class WindowLimitException : Exception { }
+
+        // Bound the large pooled buffers for one island. Charge power-of-two
+        // buckets and check before narrowing a length or multiplying by its cost.
+        private static int Reserve(long length, long bytesPerEntry, ref long available)
+        {
+            if (length > available / bytesPerEntry) throw new WindowLimitException();
+            long bucket = BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, length));
+            available -= bucket * bytesPerEntry;
+            if (available < 0) throw new WindowLimitException();
+            return (int)length;
+        }
+
+        // With no return-wire tie-breaker, a common feasible shift achieves
+        // zero violations and zero stretch. The emitted edge is monotone, so if
+        // the feasible edges lie to one side of the anchor, the nearest wins.
+        private static bool TryRigidShift(Geometry g, double anchorX, out long shift)
+        {
+            shift = 0;
+            long lower = long.MinValue, upper = long.MaxValue;
+            foreach (var bounds in g.Bounds)
+                foreach (var b in bounds)
+                {
+                    if (!b.Forward) return false;
+                    if (b.Lower) lower = Math.Max(lower, b.Tick);
+                    else upper = Math.Min(upper, b.Tick);
+                    if (lower > upper) return false;
+                }
+
+            if (lower != long.MinValue && Envelope(g, lower) >= anchorX) shift = lower;
+            else if (upper != long.MaxValue && Envelope(g, upper) <= anchorX) shift = upper;
+            else return false;
+
+            double edge = Envelope(g, shift);
+            long packed = (long)Math.Round(edge * Scale);
+            if (packed >= lower && packed <= upper && Envelope(g, packed) == edge)
+                shift = packed;
+            else if (shift > lower)
+            {
+                // Prefer the smallest shift emitting this edge. Translating by
+                // one pixel moves every rounded pivot by exactly one pixel.
+                long lo = Math.Max(lower, Math.Max(shift, long.MinValue + (long)Scale) - (long)Scale);
+                while (lo < shift)
+                {
+                    long mid = lo + (shift - lo) / 2;
+                    if (Envelope(g, mid) < edge) lo = mid + 1;
+                    else shift = mid;
+                }
+            }
+            return true;
+        }
+
+        private static void SetTops(Graph graph, Geometry g, long[] path)
+        {
+            graph.WindowTops ??= new Dictionary<Guid, double>();
+            for (int c = 0; c < g.Columns.Length; c++)
+            {
+                double baseX = g.Packed[c] + path[c] * InvScale;
+                foreach (var node in g.Columns[c])
+                    graph.WindowTops.Add(node.Id, baseX + g.Indent[node.Id]);
+            }
+        }
+
         private static void PrepareIsland(Graph graph, Geometry g, double anchorX)
         {
             int count = g.Columns.Length;
@@ -124,9 +177,26 @@ namespace HopperFormat.Layout
             }
             if (allOk) return;
 
-            int totalBounds = 0;
-            for (int c = 0; c < count; c++) totalBounds += g.Bounds[c].Count;
-            int seedCap = 2 + totalBounds * (2 * count + 3);
+            if (TryRigidShift(g, anchorX, out long shift))
+            {
+                var path = new long[count];
+                Array.Fill(path, shift);
+                SetTops(graph, g, path);
+                return;
+            }
+
+            long available = MaxWorkspaceBytes;
+            long seedCount = 2;
+            int boundedColumns = 0;
+            foreach (var bounds in g.Bounds)
+            {
+                if (bounds.Count == 0) continue;
+                boundedColumns++;
+                seedCount += bounds.Count * (2L * count + 3);
+                if (seedCount > available / sizeof(long)) throw new WindowLimitException();
+            }
+            // Include temporary scaled copies of the seed and candidate ticks.
+            int seedCap = Reserve(seedCount, sizeof(long) + sizeof(double), ref available);
             var seedArr = ArrayPool<long>.Shared.Rent(seedCap);
             long[] candArr = null;
             long[] values = null;
@@ -171,7 +241,8 @@ namespace HopperFormat.Layout
                         uniqueOffsets.Add(offset);
                     }
                 }
-                int candCap = uniqueSeeds + uniqueOffsets.Count * uniqueSeeds * 3;
+                int candCap = Reserve(uniqueSeeds * (1L + 3L * uniqueOffsets.Count),
+                    sizeof(long) + sizeof(double), ref available);
                 candArr = ArrayPool<long>.Shared.Rent(candCap);
                 Array.Copy(seedArr, 0, candArr, 0, uniqueSeeds);
                 int candLen = uniqueSeeds;
@@ -200,6 +271,12 @@ namespace HopperFormat.Layout
                     if (i == 0 || candArr[i] != candArr[i - 1])
                         candArr[nVals++] = candArr[i];
                 values = candArr;
+
+                // Two double-width state buffers and two queues, plus an envelope
+                // and two backpointers per column and penalties on bounded columns.
+                long bytesPerValue = 4 * Unsafe.SizeOf<DpState>() + 2 * sizeof(int)
+                    + (long)count * (sizeof(double) + 2 * sizeof(int)) + 3L * boundedColumns * sizeof(int);
+                Reserve(nVals, bytesPerValue, ref available);
 
                 // Precompute per-(column, candidate) envelopes and bound violation counts once.
                 envelopes = new double[count][];
@@ -325,7 +402,7 @@ namespace HopperFormat.Layout
                 double target = anchorX - below <= above - anchorX ? below : above;
                 if (!Graph.Finite(target)) throw new InvalidOperationException("No column-window envelope candidate.");
 
-                State At(double edge)
+                (long[] Path, int Remaining) At(double edge)
                 {
                     var res = SolveDp<RemPref>(bufA, bufB, nextIdx, q0, q1, count, values, nVals, envelopes, createdPen, lostPen, remPen,
                         edge, edge, ref stampGen, out int resStamp);
@@ -339,49 +416,41 @@ namespace HopperFormat.Layout
                         if (best < 0 || CompareDp<RemPref>(nextIdx, values, nVals, 0, count, in s, in res[best], false) < 0)
                             best = i;
                     }
-                    return best >= 0 ? Materialize(res, nextIdx, values, nVals, count, best) : null;
+                    if (best < 0) throw new InvalidOperationException("No path for the chosen column-window edge.");
+                    return (Materialize(nextIdx, values, nVals, count, best), res[best].Remaining);
                 }
 
                 bool tiedSides = below != above && anchorX - below == above - anchorX;
                 // Keep the legacy packed phase when all five objectives agree.
                 // When sides are not tied and packed is in values with 0 remaining
                 // violations, it already matches the optimum without a third DP pass.
-                var packedPath = new long[count];
-                long packedTick = (long)Math.Round(target * Scale);
-                Array.Fill(packedPath, packedTick);
-                var packed = Cost(g, packedPath);
-                State chosen;
-                if (!tiedSides && Primary(packed, optimum) == 0 && packed.Envelope == target && packed.Remaining == 0 &&
-                    Array.BinarySearch(values, 0, nVals, packedTick) >= 0)
+                var packed = PackedCost(g, target);
+                bool MatchesPacked(int remaining) => PrimaryDp(in packed, in optimum, false) == 0 &&
+                    packed.Envelope == target && packed.Remaining == remaining;
+                long[] path;
+                if (!tiedSides && MatchesPacked(0) && Array.BinarySearch(values, 0, nVals, packed.Value) >= 0)
                 {
-                    chosen = packed;
+                    path = new long[count];
+                    Array.Fill(path, packed.Value);
                 }
                 else
                 {
-                    chosen = At(target);
+                    var chosen = At(target);
                     if (tiedSides)
                     {
                         var other = At(above);
-                        if (Compare(other, chosen, Preference.Remaining, false) < 0)
+                        if (other.Remaining < chosen.Remaining || (other.Remaining == chosen.Remaining &&
+                            other.Path.AsSpan().SequenceCompareTo(chosen.Path) < 0))
                         {
                             target = above;
                             chosen = other;
-                            packedTick = (long)Math.Round(target * Scale);
-                            Array.Fill(packedPath, packedTick);
-                            packed = Cost(g, packedPath);
+                            packed = PackedCost(g, target);
                         }
                     }
-                    if (Primary(packed, optimum) == 0 && packed.Envelope == target && packed.Remaining == chosen.Remaining)
-                        chosen = packed;
+                    path = chosen.Path;
+                    if (MatchesPacked(chosen.Remaining)) Array.Fill(path, packed.Value);
                 }
-                if (graph.WindowTops == null) graph.WindowTops = new Dictionary<Guid, double>();
-                for (int c = 0; c < count; c++)
-                {
-                    var col = g.Columns[c];
-                    double baseX = g.Packed[c] + chosen.Path[c] * InvScale;
-                    for (int i = 0; i < col.Length; i++)
-                        graph.WindowTops.Add(col[i].Id, baseX + g.Indent[col[i].Id]);
-                }
+                SetTops(graph, g, path);
             }
             finally
             {
@@ -719,26 +788,15 @@ namespace HopperFormat.Layout
             return best;
         }
 
-        private static State Materialize(DpState[] col0, int[][] nextIdx, long[] values, int nVals, int count, int idx)
+        private static long[] Materialize(int[][] nextIdx, long[] values, int nVals, int count, int idx)
         {
-            ref readonly var root = ref col0[idx];
             var path = new long[count];
-            int curIdx = idx;
             for (int c = 0; c < count; c++)
             {
-                path[c] = values[curIdx >= nVals ? curIdx - nVals : curIdx];
-                curIdx = nextIdx[c][curIdx];
+                path[c] = values[idx >= nVals ? idx - nVals : idx];
+                idx = nextIdx[c][idx];
             }
-            return new State
-            {
-                Created = root.Created,
-                LostClearance = root.LostClearance,
-                Remaining = root.Remaining,
-                Stretch = root.Stretch,
-                Envelope = root.Envelope,
-                Low = idx >= nVals,
-                Path = path
-            };
+            return path;
         }
 
         private static double ColumnEnvelope(Geometry g, int c, long shift)
@@ -754,39 +812,31 @@ namespace HopperFormat.Layout
             }
             return min;
         }
-        private static double Envelope(Geometry g, long[] path)
+        private static double Envelope(Geometry g, long shift)
         {
             double min = double.PositiveInfinity;
-            for (int c = 0; c < path.Length; c++)
+            for (int c = 0; c < g.Columns.Length; c++)
             {
-                double e = ColumnEnvelope(g, c, path[c]);
+                double e = ColumnEnvelope(g, c, shift);
                 if (e < min) min = e;
             }
             return min;
         }
-        private static State Cost(Geometry g, long[] path)
+        private static DpState PackedCost(Geometry g, double target)
         {
-            var state = new State { Path = path, Stretch = path[path.Length - 1] - path[0], Envelope = Envelope(g, path) };
-            for (int c = 0; c < path.Length; c++)
-            {
-                var bs = g.Bounds[c];
-                long pc = path[c];
-                for (int i = 0; i < bs.Count; i++)
+            long tick = (long)Math.Round(target * Scale);
+            var state = new DpState { Value = tick, Envelope = Envelope(g, tick) };
+            foreach (var bounds in g.Bounds)
+                foreach (var b in bounds)
                 {
-                    var b = bs[i];
-                    if (!(b.Lower ? pc >= b.Tick : pc <= b.Tick))
-                    { if (b.Clearance) state.LostClearance++; else if (b.Forward) state.Created++; else state.Remaining++; }
+                    if (b.Lower ? tick >= b.Tick : tick <= b.Tick) continue;
+                    if (b.Clearance) state.LostClearance++;
+                    else if (b.Forward) state.Created++;
+                    else state.Remaining++;
                 }
-            }
             return state;
         }
-        private static int Primary(State a, in DpState b)
-        {
-            int c = a.Created.CompareTo(b.Created);
-            if (c == 0) c = a.LostClearance.CompareTo(b.LostClearance);
-            if (c == 0) c = a.Stretch.CompareTo(b.Stretch);
-            return c;
-        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int PrimaryDp(in DpState a, in DpState b, bool transition)
         {
@@ -817,23 +867,6 @@ namespace HopperFormat.Layout
             }
             return c;
         }
-        private static int Primary(State a, State b, bool transition = false)
-        {
-            int c = a.Created.CompareTo(b.Created);
-            if (c == 0) c = a.LostClearance.CompareTo(b.LostClearance);
-            if (c == 0) c = (a.Stretch + (transition ? a.Path[0] : 0)).CompareTo(b.Stretch + (transition ? b.Path[0] : 0));
-            return c;
-        }
-        private static int Compare(State a, State b, Preference preference, bool transition)
-        {
-            int c = Primary(a, b, transition);
-            if (c == 0 && preference != Preference.Remaining)
-                c = preference == Preference.MaxEnvelope ? b.Envelope.CompareTo(a.Envelope) : a.Envelope.CompareTo(b.Envelope);
-            if (c == 0) c = a.Remaining.CompareTo(b.Remaining);
-            for (int i = 0; c == 0 && i < a.Path.Length; i++) c = a.Path[i].CompareTo(b.Path[i]);
-            return c;
-        }
-        private enum Preference { MaxEnvelope, MinEnvelope, Remaining }
         internal sealed class Bound
         {
             internal long Tick;
@@ -846,14 +879,6 @@ namespace HopperFormat.Layout
             internal int Created, LostClearance, Remaining, NextIdx, Stamp;
             internal long Stretch, Value;
             internal double Envelope;
-        }
-        private sealed class State
-        {
-            internal int Created, LostClearance, Remaining;
-            internal long Stretch;
-            internal double Envelope;
-            internal bool Low;
-            internal long[] Path;
         }
     }
 }

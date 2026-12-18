@@ -74,9 +74,55 @@ internal static class FormatAllWireTests
     }
     private static string Dump(FormatAllSnapshot s) => string.Join(";", Members(s).OrderBy(p => p.Key).Select(p => p.Key.ToString().Substring(0, 8) + "=" + p.Value.X + "," + p.Value.Y)) +
         " Wires:" + string.Join(";", s.Wires.Select(w => w.From.ToString().Substring(0, 8) + "(" + w.OutputGripX + ")->" + w.To.ToString().Substring(0, 8) + "(" + w.InputGripX + ")"));
+    internal static FormatAllSnapshot Scene(int seed, bool fractional, int? groupCount = null, int? nodesPerGroup = null)
+    {
+        var rng = new Random(seed);
+        var groups = Enumerable.Range(1, groupCount ?? rng.Next(2, 7)).Select(i => {
+            double x = rng.Next(-100, 600), y = rng.Next(0, 800); int count = nodesPerGroup ?? rng.Next(2, 6);
+            return Group(i, Enumerable.Range(0, count).Select(j => {
+                var n = Node(i * 100 + j, x + j * rng.Next(90, 250), y + rng.Next(80), fractional ? rng.Next(45, 150) + rng.NextDouble() : 80);
+                if (fractional && seed % 2 != 0) { n.PivotOffset = new Vec2(rng.NextDouble(), rng.NextDouble()); n.CurrentTop = new Vec2(n.CurrentTop.X - n.PivotOffset.X, n.CurrentTop.Y - n.PivotOffset.Y); }
+                return n;
+            }).ToArray());
+        }).ToArray();
+        var loose = Enumerable.Range(0, rng.Next(2, 6)).Select(i => new NonNodeMember {
+            Id = Id(10000 + i), Bounds = new Box(rng.Next(-100, 1000) - (fractional ? .35 : 0), rng.Next(-100, 800) - (fractional ? .65 : 0), 80, 40), PivotOffset = fractional ? new Vec2(.35, .65) : new Vec2(0, 0) }).ToArray();
+        var s = new FormatAllSnapshot { Targets = groups, LooseObjects = loose, Obstacles = loose.Select(n => n.Bounds).ToArray() };
+        var wires = groups.SelectMany(g => g.Hierarchy.Edges).Select(e => Wire(s, e.From, e.To)).ToList();
+        foreach (var n in loose) {
+            var g = groups[rng.Next(groups.Length)]; var node = g.Hierarchy.Groups[0].Nodes[rng.Next(g.Hierarchy.Groups[0].Nodes.Count)];
+            wires.Add(rng.Next(2) == 0 ? Wire(s, n.Id, node.Id) : Wire(s, node.Id, n.Id));
+            if (rng.Next(3) == 0) {
+                var other = groups.First(t => t.Id != g.Id).Hierarchy.Groups[0].Nodes[0]; wires.Add(Wire(s, other.Id, n.Id));
+            }
+        }
+        for (int i = 1; i < groups.Length; i++) wires.Add(Wire(s, groups[i - 1].Hierarchy.Groups[0].Nodes.Last().Id, groups[i].Hierarchy.Groups[0].Nodes[0].Id));
+        if (seed % 3 == 0) wires.Add(Wire(s, loose[0].Id, loose[1].Id));
+        s.Wires = wires;
+        return s;
+    }
+
     internal static int Run() {
         int failures = 0;
         void Check(string name, Action test) { try { test(); Console.WriteLine("PASS " + name); } catch (Exception e) { failures++; Console.WriteLine("FAIL " + name + ": " + e.Message); } }
+        Check("Format all: parallel threshold preserves ordered moves and logs", () => {
+            var scene = Scene(17, false, 4, 16);
+            var first = Verify(scene, "parallel");
+            scene.Targets = scene.Targets.Reverse().ToArray();
+            var second = FormatAllSolver.Solve(scene);
+            Assert(second.Formatted == 4 && second.Layout.Tops.Count == first.Tops.Count &&
+                first.Log.SequenceEqual(second.Layout.Log) && first.Notices.SequenceEqual(second.Layout.Notices),
+                "inconsistent target order");
+        });
+        Check("Horizontal constraints: dense and sparse tables keep the tightest bound", () => {
+            foreach (int size in new[] { 63, 64 }) {
+                var shifts = HorizontalConstraints.Solve(Enumerable.Range(1, size).Select(Id), new[] {
+                    new HorizontalConstraints.Bound(Guid.Empty, Id(1), 3.1),
+                    new HorizontalConstraints.Bound(Guid.Empty, Id(1), 2),
+                    new HorizontalConstraints.Bound(Id(1), Id(size), 5) });
+                Assert(shifts[Id(1)] == 4 && shifts[Id(size)] == 9, "incorrect shifts at size " + size);
+            }
+        });
         Check("Horizontal constraints: exact L1 optima and hard-cycle infeasibility", () => {
             Assert(HorizontalConstraints.Solve(new[] { Id(1), Id(2) }, new[] {
                 new HorizontalConstraints.Bound(Id(1), Id(2), 1), new HorizontalConstraints.Bound(Id(2), Id(1), 1) }) == null, "hard cycle admitted");
@@ -103,29 +149,7 @@ internal static class FormatAllWireTests
         });
         foreach (bool fractional in new[] { false, true }) Check("Format all crossing wires: 1500 " + (fractional ? "fractional" : "integer") + " scenes, whole moves, clearance, shuffle and repeat", () => {
             for (int seed = 0; seed < 1500; seed++) {
-                var rng = new Random(seed);
-                var groups = Enumerable.Range(1, rng.Next(2, 7)).Select(i => {
-                    double x = rng.Next(-100, 600), y = rng.Next(0, 800); int count = rng.Next(2, 6);
-                    return Group(i, Enumerable.Range(0, count).Select(j => {
-                        var n = Node(i * 100 + j, x + j * rng.Next(90, 250), y + rng.Next(80), fractional ? rng.Next(45, 150) + rng.NextDouble() : 80);
-                        if (fractional && seed % 2 != 0) { n.PivotOffset = new Vec2(rng.NextDouble(), rng.NextDouble()); n.CurrentTop = new Vec2(n.CurrentTop.X - n.PivotOffset.X, n.CurrentTop.Y - n.PivotOffset.Y); }
-                        return n;
-                    }).ToArray());
-                }).ToArray();
-                var loose = Enumerable.Range(0, rng.Next(2, 6)).Select(i => new NonNodeMember {
-                    Id = Id(10000 + i), Bounds = new Box(rng.Next(-100, 1000) - (fractional ? .35 : 0), rng.Next(-100, 800) - (fractional ? .65 : 0), 80, 40), PivotOffset = fractional ? new Vec2(.35, .65) : new Vec2(0, 0) }).ToArray();
-                var s = new FormatAllSnapshot { Targets = groups, LooseObjects = loose, Obstacles = loose.Select(n => n.Bounds).ToArray() };
-                var wires = groups.SelectMany(g => g.Hierarchy.Edges).Select(e => Wire(s, e.From, e.To)).ToList();
-                foreach (var n in loose) {
-                    var g = groups[rng.Next(groups.Length)]; var node = g.Hierarchy.Groups[0].Nodes[rng.Next(g.Hierarchy.Groups[0].Nodes.Count)];
-                    wires.Add(rng.Next(2) == 0 ? Wire(s, n.Id, node.Id) : Wire(s, node.Id, n.Id));
-                    if (rng.Next(3) == 0) {
-                        var other = groups.First(t => t.Id != g.Id).Hierarchy.Groups[0].Nodes[0]; wires.Add(Wire(s, other.Id, n.Id));
-                    }
-                }
-                for (int i = 1; i < groups.Length; i++) wires.Add(Wire(s, groups[i - 1].Hierarchy.Groups[0].Nodes.Last().Id, groups[i].Hierarchy.Groups[0].Nodes[0].Id));
-                if (seed % 3 == 0) wires.Add(Wire(s, loose[0].Id, loose[1].Id));
-                s.Wires = wires;
+                var s = Scene(seed, fractional);
                 Verify(s, "seed " + seed);
             }
         });

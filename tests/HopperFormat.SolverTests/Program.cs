@@ -6,7 +6,7 @@ using HopperFormat.Layout;
 
 // Guardrails for the flat layout solver: a smoke golden, refusal without moves,
 // and seeded random properties that must hold for every layout.
-internal static class Program
+internal static partial class Program
 {
     private static int failures;
 
@@ -127,6 +127,19 @@ internal static class Program
                     nodes[i].Label + " -> " + nodes[i + 1].Label + " horizontal");
             Guarantees(snapshot, result);
         });
+        Check("Long fractional chain slides as one unit and refuses oversized conflicts without moves", () => {
+            var nodes = Enumerable.Range(1, 750).Select(i => Component(i, "Chain", 0, i, 1, 80 + 1.0 / 1024)).ToArray();
+            var snapshot = Make(nodes, nodes.Zip(nodes.Skip(1), (a, b) => Wire(a, b)).ToArray());
+            snapshot.Outbound = nodes.TakeLast(500).Select(n => new ExternalOutbound { Node = n.Id, TargetGripX = 250 }).ToArray();
+            var result = Solve(snapshot);
+            Assert(LostClearance(snapshot, result) == 0, "lost 20 px clearance");
+            Near(result.Tops[nodes[^1].Id].X, 149, "rightmost permissible whole position");
+            Guarantees(snapshot, result);
+            // This lower bound conflicts with the upper bounds. The general
+            // solver would need more than Int32.MaxValue candidate slots.
+            snapshot.Inbound = new[] { new ExternalInbound { Node = nodes[0].Id, SourceGripX = -20 } };
+            Refused(snapshot, "smaller selection");
+        });
         Check("Invalid snapshots are refused without moves", () => {
             var a = Component(1, "Circle", 0, 0); var b = Component(2, "Move", 100, 0);
             Refused(Make(new[] { a, b }, Wire(a, b), Wire(b, a)), "Cycle");
@@ -137,10 +150,10 @@ internal static class Program
         });
     }
 
-    private static Snapshot RandomDag(int seed)
+    private static Snapshot RandomDag(int seed, int? size = null)
     {
         var random = new Random(seed);
-        int count = random.Next(2, 31);
+        int count = size ?? random.Next(2, 31);
         var nodes = new Node[count];
         var partition = new int[count];
         for (int i = 0; i < count; i++)
@@ -155,7 +168,7 @@ internal static class Program
         var edges = new List<Edge>();
         for (int i = 0; i < count; i++)
             for (int j = i + 1; j < count; j++)
-                if (partition[i] >= 0 && partition[i] == partition[j] && random.NextDouble() < 0.18)
+                if (partition[i] >= 0 && partition[i] == partition[j] && random.NextDouble() < Math.Min(0.18, 6.0 / count))
                 {
                     edges.Add(Wire(nodes[i], nodes[j], random.Next(nodes[j].Inputs.Length), random.Next(nodes[i].Outputs.Length)));
                     if (random.NextDouble() < 0.12)
@@ -291,8 +304,9 @@ internal static class Program
         }));
     }
 
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.SequenceEqual(new[] { "--benchmark" })) { Benchmarks(); return; }
         BasicTests(); RandomTests();
         failures += HierarchyTests.Run();
         failures += FormatAllTests.Run();

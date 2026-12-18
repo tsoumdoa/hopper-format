@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace HopperFormat.Layout
 {
@@ -31,9 +30,6 @@ namespace HopperFormat.Layout
         }
 
         private static bool ParamLike(Node n) => n.Kind == NodeKind.Param || n.ParamRole;
-
-        internal static List<List<Node>> Assign(Graph graph, out Dictionary<Guid, int> ranks, bool recoverColumns = false)
-            => Assign(graph, out ranks, out _, recoverColumns);
 
         internal static List<List<Node>> Assign(Graph graph, out Dictionary<Guid, int> ranks, out bool hasOrphans, bool recoverColumns = false)
         {
@@ -99,13 +95,6 @@ namespace HopperFormat.Layout
                 islands.Add(members);
             }
 
-            if (islands.Count == 0)
-            {
-                for (int i = 0; i < orphans.Count; i++) assigned[orphans[i].Id] = 0;
-                if (orphans.Count > 0) islands.Add(orphans);
-                return islands;
-            }
-
             hasOrphans = orphans.Count > 0;
 
             HashSet<Guid> externalInputs = null;
@@ -128,7 +117,6 @@ namespace HopperFormat.Layout
             }
 
             var rankByIdx = new int[nodeCount];
-            var pinned = new bool[nodeCount];
             bool returnConstraint = graph.Options.ReturnConstraint;
             for (int isl = 0; isl < islands.Count; isl++)
             {
@@ -157,7 +145,6 @@ namespace HopperFormat.Layout
                             (graph.Returns.Contains(next.Id) || (ParamLike(next) && inStart[idx] < inStart[idx + 1])))
                         {
                             rankByIdx[idx] = maximum;
-                            pinned[idx] = true;
                         }
                     }
                 }
@@ -165,7 +152,7 @@ namespace HopperFormat.Layout
                 {
                     int idx = order[i];
                     int outS = outStart[idx], outE = outStart[idx + 1];
-                    if (outS == outE || pinned[idx]) continue;
+                    if (outS == outE) continue;
                     var next = nodes[idx];
                     if (graph.Returns.Contains(next.Id)) continue;
                     if (returnConstraint && ParamLike(next) && inStart[idx] == inStart[idx + 1] &&

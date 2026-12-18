@@ -193,13 +193,7 @@ namespace HopperFormat
                     _log.AddRange(all.Log);
                     var outcome = FormatAllSolver.Solve(all.Snapshot);
                     var layout = outcome.Layout;
-                    var noticeSet = layout.Notices.Count > 0 ? new HashSet<string>(layout.Notices) : null;
-                    for (int i = 0; i < layout.Log.Count; i++)
-                    {
-                        var line = layout.Log[i];
-                        if (noticeSet != null && noticeSet.Contains(line)) _log.Add(line);
-                        else _detail.Add(line);
-                    }
+                    AppendLog(layout);
                     if (!layout.Success) { Finish(layout.Diagnostic); return; }
                     all.IncludeSatellites(layout);
                     var backward = BackwardWireCapture.Count(all.Snapshot.Wires, layout.Moves, all.Objects);
@@ -222,13 +216,7 @@ namespace HopperFormat
                 if (locked != null) { Finish(locked); return; }
                 if (capture.Objects.Count == 0) { Finish("Select components to format"); return; }
                 var result = capture.Hierarchy == null ? _solve(capture.Snapshot) : _solveHierarchy(capture.Hierarchy);
-                var resultNotices = result.Notices.Count > 0 ? new HashSet<string>(result.Notices) : null;
-                for (int i = 0; i < result.Log.Count; i++)
-                {
-                    var line = result.Log[i];
-                    if (resultNotices != null && resultNotices.Contains(line)) _log.Add(line);
-                    else _detail.Add(line);
-                }
+                AppendLog(result);
                 if (!result.Success) { Finish(result.Diagnostic); return; }
                 var backwardSelection = BackwardWireCapture.Count(_document, result.Moves, capture.Objects);
                 var success = FormatApplier.Apply(_document, result.Moves, capture.Objects, out var status, capture.ContainsGroups, membership: capture.Membership);
@@ -239,6 +227,16 @@ namespace HopperFormat
             }
             finally { _running = false; }
         });
+
+        private void AppendLog(Result result)
+        {
+            var notices = result.Notices.Count > 0 ? new HashSet<string>(result.Notices) : null;
+            foreach (var line in result.Log)
+            {
+                if (notices?.Contains(line) == true) _log.Add(line);
+                else _detail.Add(line);
+            }
+        }
 
         private void Finish(string status)
         {

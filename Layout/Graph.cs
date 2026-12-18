@@ -16,7 +16,7 @@ namespace HopperFormat.Layout
         internal Edge[] InEdges, OutEdges;
         internal int[] InStart, OutStart;
         internal HashSet<Guid> Returns;
-        internal bool HasOutsideX;
+        internal bool HasOutsideX => OutsideXNodes != null;
         internal HashSet<Guid> OutsideXNodes;
         internal List<Node> Topological;
         internal Dictionary<Guid, double> WindowTops;
@@ -121,7 +121,6 @@ namespace HopperFormat.Layout
                     return Fail("Bad port index between " + MessageLabel(fromNode) + " and " + MessageLabel(toNode) + ".", out diagnostic);
             }
 
-            bool hasOutsideX = false;
             HashSet<Guid> outsideXNodes = null;
             bool inboundError = false;
             for (int i = 0; i < inboundCount; i++)
@@ -136,7 +135,6 @@ namespace HopperFormat.Layout
                 }
                 if (Finite(external.SourceGripX))
                 {
-                    hasOutsideX = true;
                     (outsideXNodes ??= new HashSet<Guid>()).Add(external.Node);
                 }
             }
@@ -166,7 +164,6 @@ namespace HopperFormat.Layout
                 returns.Add(external.Node);
                 if (Finite(external.TargetGripX))
                 {
-                    hasOutsideX = true;
                     (outsideXNodes ??= new HashSet<Guid>()).Add(external.Node);
                 }
             }
@@ -181,19 +178,35 @@ namespace HopperFormat.Layout
                 }
             }
 
+            var g = new Graph
+            {
+                Nodes = nodes, Edges = edges, Snapshot = snapshot, Options = options,
+                ById = byId, IndexById = indexById, Returns = returns,
+                OutsideXNodes = outsideXNodes
+            };
+            g.BuildAdjacency(computeTopological);
+            if (edgeCount > 0 && !g.ValidateAcyclic(out diagnostic)) return false;
+            if (computeTopological) g.BuildTopologicalOrder();
+            graph = g;
+            return true;
+        }
+
+        private void BuildAdjacency(bool computeTopological)
+        {
+            int nodeCount = Nodes.Length, edgeCount = Edges.Length;
             var outStart = new int[nodeCount + 1];
             var edgeFromIdx = new int[edgeCount];
             var inStart = computeTopological ? new int[nodeCount + 1] : null;
             var edgeToIdx = computeTopological ? new int[edgeCount] : null;
             for (int i = 0; i < edgeCount; i++)
             {
-                var edge = edges[i];
-                int f = indexById[edge.From];
+                var edge = Edges[i];
+                int f = IndexById[edge.From];
                 edgeFromIdx[i] = f;
                 outStart[f + 1]++;
                 if (computeTopological)
                 {
-                    int t = indexById[edge.To];
+                    int t = IndexById[edge.To];
                     edgeToIdx[i] = t;
                     inStart[t + 1]++;
                 }
@@ -211,90 +224,76 @@ namespace HopperFormat.Layout
             if (computeTopological) Array.Copy(inStart, inCursor, nodeCount);
             for (int i = 0; i < edgeCount; i++)
             {
-                var edge = edges[i];
+                var edge = Edges[i];
                 outEdges[outCursor[edgeFromIdx[i]]++] = edge;
                 if (computeTopological) inEdges[inCursor[edgeToIdx[i]]++] = edge;
             }
 
-            var g = new Graph
-            {
-                Nodes = nodes,
-                Edges = edges,
-                Snapshot = snapshot,
-                Options = options,
-                ById = byId,
-                IndexById = indexById,
-                InEdges = inEdges,
-                OutEdges = outEdges,
-                InStart = inStart,
-                OutStart = outStart,
-                Returns = returns,
-                HasOutsideX = hasOutsideX,
-                OutsideXNodes = outsideXNodes,
-                Topological = computeTopological ? new List<Node>(nodeCount) : null
-            };
+            InEdges = inEdges;
+            OutEdges = outEdges;
+            InStart = inStart;
+            OutStart = outStart;
+        }
 
-            if (edgeCount == 0)
-            {
-                if (computeTopological)
-                    for (int i = 0; i < nodeCount; i++) g.Topological.Add(nodes[i]);
-                graph = g;
-                return true;
-            }
-
+        private bool ValidateAcyclic(out string diagnostic)
+        {
+            diagnostic = string.Empty;
             // Iterative DFS reports an actual back edge, including self cycles.
-            var colors = new byte[nodeCount];
+            var colors = new byte[Nodes.Length];
             var stack = new Stack<(int Node, int EdgePos)>();
-            for (int root = 0; root < nodeCount; root++)
+            for (int root = 0; root < Nodes.Length; root++)
             {
                 if (colors[root] != 0) continue;
                 colors[root] = 1;
-                stack.Push((root, outStart[root]));
+                stack.Push((root, OutStart[root]));
                 while (stack.Count > 0)
                 {
                     var frame = stack.Pop();
-                    if (frame.EdgePos == outStart[frame.Node + 1]) { colors[frame.Node] = 2; continue; }
-                    var edge = outEdges[frame.EdgePos];
+                    if (frame.EdgePos == OutStart[frame.Node + 1]) { colors[frame.Node] = 2; continue; }
+                    var edge = OutEdges[frame.EdgePos];
                     stack.Push((frame.Node, frame.EdgePos + 1));
-                    int toIdx = indexById[edge.To];
+                    int toIdx = IndexById[edge.To];
                     if (colors[toIdx] == 1)
-                        return Fail("Cycle between " + MessageLabel(nodes[frame.Node]) + " and " + MessageLabel(nodes[toIdx]) + ".", out diagnostic);
+                        return Fail("Cycle between " + MessageLabel(Nodes[frame.Node]) + " and " + MessageLabel(Nodes[toIdx]) + ".", out diagnostic);
                     if (colors[toIdx] == 0)
                     {
                         colors[toIdx] = 1;
-                        stack.Push((toIdx, outStart[toIdx]));
+                        stack.Push((toIdx, OutStart[toIdx]));
                     }
                 }
             }
+            return true;
+        }
 
-            if (!computeTopological)
+        private void BuildTopologicalOrder()
+        {
+            int nodeCount = Nodes.Length;
+            Topological = new List<Node>(nodeCount);
+            if (Edges.Length == 0)
             {
-                graph = g;
-                return true;
+                Topological.AddRange(Nodes);
+                return;
             }
-
             var remaining = new int[nodeCount];
             var ready = new PriorityQueue<int, int>(nodeCount);
             for (int i = 0; i < nodeCount; i++)
             {
-                int deg = inStart[i + 1] - inStart[i];
+                int deg = InStart[i + 1] - InStart[i];
                 remaining[i] = deg;
                 if (deg == 0) ready.Enqueue(i, i);
             }
             while (ready.Count > 0)
             {
                 int index = ready.Dequeue();
-                var next = nodes[index];
-                g.Topological.Add(next);
-                int end = outStart[index + 1];
-                for (int pos = outStart[index]; pos < end; pos++)
+                var next = Nodes[index];
+                Topological.Add(next);
+                int end = OutStart[index + 1];
+                for (int pos = OutStart[index]; pos < end; pos++)
                 {
-                    int toIdx = indexById[outEdges[pos].To];
+                    int toIdx = IndexById[OutEdges[pos].To];
                     if (--remaining[toIdx] == 0) ready.Enqueue(toIdx, toIdx);
                 }
             }
-            graph = g;
-            return true;
         }
 
         internal static bool TryWithTops(Graph original, Dictionary<Guid, Vec2> tops, out Graph graph, out string diagnostic)
@@ -327,82 +326,16 @@ namespace HopperFormat.Layout
                 byId.Add(n.Id, n);
                 indexById.Add(n.Id, i);
             }
-            var edges = original.Edges;
-            int edgeCount = edges.Length;
-            var inStart = new int[nodeCount + 1];
-            var outStart = new int[nodeCount + 1];
-            var edgeFromIdx = new int[edgeCount];
-            var edgeToIdx = new int[edgeCount];
-            for (int i = 0; i < edgeCount; i++)
+            // The topology is still acyclic. Changed coordinates can reorder
+            // nodes, so rebuild the index-based adjacency and ready-queue order.
+            graph = new Graph
             {
-                var edge = edges[i];
-                int f = indexById[edge.From];
-                int t = indexById[edge.To];
-                edgeFromIdx[i] = f;
-                edgeToIdx[i] = t;
-                outStart[f + 1]++;
-                inStart[t + 1]++;
-            }
-            for (int i = 0; i < nodeCount; i++)
-            {
-                inStart[i + 1] += inStart[i];
-                outStart[i + 1] += outStart[i];
-            }
-            var inEdges = new Edge[edgeCount];
-            var outEdges = new Edge[edgeCount];
-            var inCursor = new int[nodeCount];
-            var outCursor = new int[nodeCount];
-            Array.Copy(inStart, inCursor, nodeCount);
-            Array.Copy(outStart, outCursor, nodeCount);
-            for (int i = 0; i < edgeCount; i++)
-            {
-                var edge = edges[i];
-                outEdges[outCursor[edgeFromIdx[i]]++] = edge;
-                inEdges[inCursor[edgeToIdx[i]]++] = edge;
-            }
-            var g = new Graph
-            {
-                Nodes = nodes,
-                Edges = edges,
-                Snapshot = original.Snapshot,
-                Options = original.Options,
-                ById = byId,
-                IndexById = indexById,
-                InEdges = inEdges,
-                OutEdges = outEdges,
-                InStart = inStart,
-                OutStart = outStart,
-                Returns = original.Returns,
-                HasOutsideX = original.HasOutsideX,
-                OutsideXNodes = original.OutsideXNodes,
-                Topological = new List<Node>(nodeCount)
+                Nodes = nodes, Edges = original.Edges, Snapshot = original.Snapshot, Options = original.Options,
+                ById = byId, IndexById = indexById, Returns = original.Returns,
+                OutsideXNodes = original.OutsideXNodes
             };
-            if (edgeCount == 0)
-            {
-                for (int i = 0; i < nodeCount; i++) g.Topological.Add(nodes[i]);
-                graph = g;
-                return true;
-            }
-            var remaining = new int[nodeCount];
-            var ready = new PriorityQueue<int, int>(nodeCount);
-            for (int i = 0; i < nodeCount; i++)
-            {
-                int deg = inStart[i + 1] - inStart[i];
-                remaining[i] = deg;
-                if (deg == 0) ready.Enqueue(i, i);
-            }
-            while (ready.Count > 0)
-            {
-                int index = ready.Dequeue();
-                g.Topological.Add(nodes[index]);
-                int end = outStart[index + 1];
-                for (int pos = outStart[index]; pos < end; pos++)
-                {
-                    int toIdx = indexById[outEdges[pos].To];
-                    if (--remaining[toIdx] == 0) ready.Enqueue(toIdx, toIdx);
-                }
-            }
-            graph = g;
+            graph.BuildAdjacency(true);
+            graph.BuildTopologicalOrder();
             return true;
         }
 

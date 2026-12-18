@@ -1,12 +1,20 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace HopperFormat.Layout
 {
     public static class LayoutSolver
     {
         public static Result Solve(Snapshot snapshot)
+        {
+            try { return SolveCore(snapshot); }
+            catch (ColumnWindows.WindowLimitException)
+            {
+                return new Result { Diagnostic = "Too many external wire constraints. Format a smaller selection." };
+            }
+        }
+
+        private static Result SolveCore(Snapshot snapshot)
         {
             Graph original;
             string diagnostic;
