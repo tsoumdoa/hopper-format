@@ -193,12 +193,10 @@ namespace HopperFormat
                     _log.AddRange(all.Log);
                     var outcome = FormatAllSolver.Solve(all.Snapshot);
                     var layout = outcome.Layout;
-                    foreach (var line in layout.Log)
-                        if (layout.Notices.Contains(line)) _log.Add(line);
-                        else _detail.Add(line);
+                    AppendLog(layout);
                     if (!layout.Success) { Finish(layout.Diagnostic); return; }
                     all.IncludeSatellites(layout);
-                    var backward = BackwardWireCapture.Count(_document, layout.Moves, all.Objects);
+                    var backward = BackwardWireCapture.Count(all.Snapshot.Wires, layout.Moves, all.Objects);
                     bool applied = FormatApplier.Apply(_document, layout.Moves, all.Objects, out var allStatus, true, true, all.Membership);
                     if (applied)
                     {
@@ -218,9 +216,7 @@ namespace HopperFormat
                 if (locked != null) { Finish(locked); return; }
                 if (capture.Objects.Count == 0) { Finish("Select components to format"); return; }
                 var result = capture.Hierarchy == null ? _solve(capture.Snapshot) : _solveHierarchy(capture.Hierarchy);
-                foreach (var line in result.Log)
-                    if (result.Notices.Contains(line)) _log.Add(line);
-                    else _detail.Add(line);
+                AppendLog(result);
                 if (!result.Success) { Finish(result.Diagnostic); return; }
                 var backwardSelection = BackwardWireCapture.Count(_document, result.Moves, capture.Objects);
                 var success = FormatApplier.Apply(_document, result.Moves, capture.Objects, out var status, capture.ContainsGroups, membership: capture.Membership);
@@ -231,6 +227,16 @@ namespace HopperFormat
             }
             finally { _running = false; }
         });
+
+        private void AppendLog(Result result)
+        {
+            var notices = result.Notices.Count > 0 ? new HashSet<string>(result.Notices) : null;
+            foreach (var line in result.Log)
+            {
+                if (notices?.Contains(line) == true) _log.Add(line);
+                else _detail.Add(line);
+            }
+        }
 
         private void Finish(string status)
         {

@@ -1,143 +1,265 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace HopperFormat.Layout
 {
     internal static class FixedPoint
     {
-        internal static bool TryMatch(Graph graph, Vec2 anchor, out Dictionary<Guid, int> ranks)
-        {
-            return TryMatch(graph, anchor, out ranks, out _, out _);
-        }
-
         internal static bool TryMatch(Graph graph, Vec2 anchor, out Dictionary<Guid, int> ranks,
             out List<List<Node>> islands, out Dictionary<Guid, int> assignedRanks)
         {
-            islands = Ranking.Assign(graph, out assignedRanks);
+            return TryMatch(graph, anchor, out ranks, out islands, out assignedRanks, out _);
+        }
+
+        internal static bool TryMatch(Graph graph, Vec2 anchor, out Dictionary<Guid, int> ranks,
+            out List<List<Node>> islands, out Dictionary<Guid, int> assignedRanks, out bool windowsPrepared)
+        {
+            windowsPrepared = false;
+            islands = Ranking.Assign(graph, out assignedRanks, out bool hasOrphans);
             ranks = assignedRanks;
-            if (Matches(graph, islands, ranks, anchor)) return true;
-            var recoveredIslands = Ranking.Assign(graph, out ranks, true);
-            return Matches(graph, recoveredIslands, ranks, anchor);
+            if (!HasIntegralPivots(graph)) return false;
+            if (Matches(graph, islands, ranks, anchor, out windowsPrepared)) return true;
+            if (!hasOrphans) return false;
+            var recoveredIslands = Ranking.Assign(graph, out ranks, out _, true);
+            bool ranksChanged = false;
+            for (int i = 0; i < graph.Nodes.Length; i++)
+            {
+                var id = graph.Nodes[i].Id;
+                if (ranks[id] != assignedRanks[id]) { ranksChanged = true; break; }
+            }
+            if (!ranksChanged) return false;
+            if (Matches(graph, recoveredIslands, ranks, anchor, out bool prepared2))
+                return true;
+            if (prepared2) windowsPrepared = false;
+            return false;
+        }
+
+        private static bool HasIntegralPivots(Graph graph)
+        {
+            var nodes = graph.Nodes;
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                var n = nodes[i];
+                if (Math.Abs(n.CurrentTop.X + n.PivotOffset.X - LayoutSolver.Round(n.CurrentTop.X + n.PivotOffset.X)) > 1e-8 ||
+                    Math.Abs(n.CurrentTop.Y + n.PivotOffset.Y - LayoutSolver.Round(n.CurrentTop.Y + n.PivotOffset.Y)) > 1e-8)
+                    return false;
+            }
+            return true;
         }
 
         // Recover only visible rigid structure. Bent long wires leave no virtual
         // positions to reconstruct, and accidental level wires can join several
         // alignment chains into one group. No alignment priorities are replayed.
-        internal static bool Matches(Graph graph, List<List<Node>> islands,
-            Dictionary<Guid, int> ranks, Vec2 anchor)
+        private static bool Matches(Graph graph, List<List<Node>> islands,
+            Dictionary<Guid, int> ranks, Vec2 anchor, out bool windowsPrepared)
         {
-            if (graph.Nodes.Any(n => Math.Abs(n.CurrentTop.X + n.PivotOffset.X - LayoutSolver.Round(n.CurrentTop.X + n.PivotOffset.X)) > 1e-8 ||
-                Math.Abs(n.CurrentTop.Y + n.PivotOffset.Y - LayoutSolver.Round(n.CurrentTop.Y + n.PivotOffset.Y)) > 1e-8)) return false;
-            ColumnWindows.Prepare(graph, islands, ranks, anchor.X);
-            // The packed shortcut preserves today's rounding family even when
-            // deliberate return wires remain backward. Only an optimized plan
-            // needs exact X to protect its absolute crossing-wire thresholds.
-            var raw = new Dictionary<Guid, Vec2>();
+            windowsPrepared = false;
+            int nodeCount = graph.Nodes.Length;
+            var nodes = graph.Nodes;
+            double lowY = -0.5, highY = 0.5;
+
             if (graph.Edges.Length == 0)
             {
                 double y = anchor.Y;
-                double x = ColumnWindows.Place(graph, new[] { graph.Nodes }, anchor.X, true).Left[0];
-                foreach (var node in graph.Nodes)
+                for (int i = 0; i < nodeCount; i++)
                 {
-                    raw[node.Id] = new Vec2(x, y);
-                    y += node.Height + Placement.UnconnectedGap(graph, node);
+                    var node = nodes[i];
+                    double dy = node.CurrentTop.Y - y;
+                    if (dy - 0.5 > lowY) lowY = dy - 0.5;
+                    if (dy + 0.5 < highY) highY = dy + 0.5;
+                    if (lowY >= highY - 1e-8) return false;
+                    y += node.Height + Placement.UnconnectedGap(graph, i);
+                }
+
+                ColumnWindows.Prepare(graph, islands, ranks, anchor.X);
+                windowsPrepared = true;
+                double x = ColumnWindows.Place(graph, new[] { nodes }, anchor.X, true).Left[0];
+                double lowX = -0.5, highX = 0.5;
+                var windowTops = graph.WindowTops;
+                for (int i = 0; i < nodeCount; i++)
+                {
+                    var node = nodes[i];
+                    if (windowTops != null && windowTops.ContainsKey(node.Id) &&
+                        LayoutSolver.Round(x + node.PivotOffset.X) !=
+                        LayoutSolver.Round(node.CurrentTop.X + node.PivotOffset.X)) return false;
+                    double dx = node.CurrentTop.X - x;
+                    if (dx - 0.5 > lowX) lowX = dx - 0.5;
+                    if (dx + 0.5 < highX) highX = dx + 0.5;
+                    if (lowX >= highX - 1e-8) return false;
+                }
+                return true;
+            }
+
+            // First reconstruct and verify Y across all islands before computing expensive column windows.
+            var islandRealCols = new Node[islands.Count][][];
+            double curY = anchor.Y;
+            double? previousBottom = null;
+            List<Node> previous = null;
+            for (int idx = 0; idx < islands.Count; idx++)
+            {
+                var island = islands[idx];
+                double currentMin = double.PositiveInfinity;
+                for (int i = 0; i < island.Count; i++)
+                {
+                    double v = island[i].CurrentTop.Y - island[i].Reserve.Top;
+                    if (v < currentMin) currentMin = v;
+                }
+                // Island envelopes also contain independently rounded bounds.
+                // Recover near-tight island contacts without accumulating their
+                // rounding errors across every island in the selection.
+                if (previousBottom.HasValue &&
+                    Math.Abs(currentMin - previousBottom.Value - Placement.IslandGap(graph, previous, island)) < 1)
+                    curY = currentMin;
+
+                if (!ReconstructY(graph, island, ranks, out var realCols, out var itemById)) return false;
+                islandRealCols[idx] = realCols;
+
+                double minY = double.PositiveInfinity;
+                bool hasPrev = previousBottom.HasValue;
+                for (int i = 0; i < island.Count; i++)
+                {
+                    var n = island[i];
+                    var item = itemById[n.Id];
+                    double py = item.Block.Top + item.Offset - (hasPrev ? n.Reserve.Top : 0);
+                    if (py < minY) minY = py;
+                }
+                double maxRawBottom = double.NegativeInfinity;
+                double maxCurBottom = double.NegativeInfinity;
+                for (int i = 0; i < island.Count; i++)
+                {
+                    var n = island[i];
+                    var item = itemById[n.Id];
+                    double rawY = item.Block.Top + item.Offset + curY - minY;
+                    double dy = n.CurrentTop.Y - rawY;
+                    if (dy - 0.5 > lowY) lowY = dy - 0.5;
+                    if (dy + 0.5 < highY) highY = dy + 0.5;
+                    if (lowY >= highY - 1e-8) return false;
+                    double rb = rawY + n.Height + n.Reserve.Bottom;
+                    if (rb > maxRawBottom) maxRawBottom = rb;
+                    double cb = n.CurrentTop.Y + n.Height + n.Reserve.Bottom;
+                    if (cb > maxCurBottom) maxCurBottom = cb;
+                }
+                var nextIsland = idx + 1 < islands.Count ? islands[idx + 1] : null;
+                curY = maxRawBottom + Placement.IslandGap(graph, island, nextIsland);
+                previous = island;
+                previousBottom = maxCurBottom;
+            }
+
+            // Y matched: now compute column windows and verify X.
+            ColumnWindows.Prepare(graph, islands, ranks, anchor.X);
+            windowsPrepared = true;
+            var wt = graph.WindowTops;
+            for (int idx = 0; idx < islands.Count; idx++)
+            {
+                var island = islands[idx];
+                double islandX = ColumnWindows.OldLeft(island);
+                bool islandWindows = ColumnWindows.HasOutsideX(graph, island);
+                var realCols = islandRealCols[idx];
+                var geometry = ColumnWindows.Place(graph, realCols, islandX);
+                double shiftX = 0;
+                if (!islandWindows)
+                {
+                    double minX = double.PositiveInfinity;
+                    for (int c = 0; c < realCols.Length; c++)
+                    {
+                        var col = realCols[c];
+                        double leftC = geometry.Left[c];
+                        for (int i = 0; i < col.Length; i++)
+                        {
+                            double x = leftC + geometry.Indent[col[i].Id];
+                            if (x < minX) minX = x;
+                        }
+                    }
+                    shiftX = islandX - minX;
+                }
+                double lowX = -0.5, highX = 0.5;
+                for (int c = 0; c < realCols.Length; c++)
+                {
+                    var col = realCols[c];
+                    double leftC = geometry.Left[c];
+                    for (int i = 0; i < col.Length; i++)
+                    {
+                        var node = col[i];
+                        double expectedX = leftC + geometry.Indent[node.Id] + shiftX;
+                        // Outside X fixes the canvas frame: an inferred horizontal
+                        // rounding translation could cross a wire's exact threshold.
+                        if (wt != null && wt.ContainsKey(node.Id) &&
+                            LayoutSolver.Round(expectedX + node.PivotOffset.X) !=
+                            LayoutSolver.Round(node.CurrentTop.X + node.PivotOffset.X)) return false;
+                        double dx = node.CurrentTop.X - expectedX;
+                        if (dx - 0.5 > lowX) lowX = dx - 0.5;
+                        if (dx + 0.5 < highX) highX = dx + 0.5;
+                        if (lowX >= highX - 1e-8) return false;
+                    }
                 }
             }
-            else
-            {
-                double y = anchor.Y;
-                double? previousBottom = null;
-                var previous = new List<Node>();
-                foreach (var island in islands)
-                {
-                    double currentMin = island.Min(n => n.CurrentTop.Y - n.Reserve.Top);
-                    // Island envelopes also contain independently rounded bounds.
-                    // Recover near-tight island contacts without accumulating their
-                    // rounding errors across every island in the selection.
-                    if (previousBottom.HasValue &&
-                        Math.Abs(currentMin - previousBottom.Value - Placement.IslandGap(graph, previous, island)) < 1)
-                        y = currentMin;
-                    double islandX = ColumnWindows.OldLeft(island);
-                    bool islandWindows = ColumnWindows.HasOutsideX(graph, island);
-                    var placed = Reconstruct(graph, island, ranks, islandX);
-                    if (placed == null) return false;
-                    double minX = island.Min(n => placed[n.Id].X), minY = island.Min(n => placed[n.Id].Y - (previousBottom.HasValue ? n.Reserve.Top : 0));
-                    foreach (var node in island)
-                        raw[node.Id] = new Vec2(placed[node.Id].X + (islandWindows ? 0 : islandX - minX), placed[node.Id].Y + y - minY);
-                    y = island.Max(n => raw[n.Id].Y + n.Height + n.Reserve.Bottom) + Placement.IslandGap(graph, island, islands.SkipWhile(i => i != island).Skip(1).FirstOrDefault() ?? new List<Node>());
-                    previous = island;
-                    previousBottom = island.Max(n => n.CurrentTop.Y + n.Height + n.Reserve.Bottom);
-                }
-            }
-            // Require a common horizontal rounding translation within each island
-            // and one common Y translation across the selection. Half-open intervals
-            // implement Round's positive-infinity midpoint rule; individual <1 px
-            // errors alone are insufficient. The unconnected case is one island.
-            var islandOf = islands.SelectMany((island, i) => island.Select(n => new { n.Id, Island = i }))
-                .ToDictionary(p => p.Id, p => p.Island);
-            var lowX = islands.Select(_ => -0.5).ToArray();
-            var highX = islands.Select(_ => 0.5).ToArray();
-            double lowY = -0.5, highY = 0.5;
-            foreach (var node in graph.Nodes)
-            {
-                var expected = raw[node.Id];
-                // Outside X fixes the canvas frame: an inferred horizontal
-                // rounding translation could cross a wire's exact threshold.
-                if (graph.WindowTops != null && graph.WindowTops.ContainsKey(node.Id) &&
-                    LayoutSolver.Round(expected.X + node.PivotOffset.X) !=
-                    LayoutSolver.Round(node.CurrentTop.X + node.PivotOffset.X)) return false;
-                double dx = node.CurrentTop.X - expected.X, dy = node.CurrentTop.Y - expected.Y;
-                int i = islandOf[node.Id];
-                lowX[i] = Math.Max(lowX[i], dx - 0.5); highX[i] = Math.Min(highX[i], dx + 0.5);
-                lowY = Math.Max(lowY, dy - 0.5); highY = Math.Min(highY, dy + 0.5);
-            }
-            return lowX.Select((low, i) => low < highX[i] - 1e-8).All(ok => ok) && lowY < highY - 1e-8;
+            return true;
         }
 
-        private static IEnumerable<Edge> VisibleLanes(Graph graph, List<Node> members, Dictionary<Guid, int> ranks)
+        private static bool IsVisibleLane(Graph graph, Edge edge, int fromRank, int toRank, List<OrderItem>[] realColumns)
         {
-            var ids = new HashSet<Guid>(members.Select(n => n.Id));
-            foreach (var edge in graph.Edges)
+            var from = graph.ById[edge.From];
+            var to = graph.ById[edge.To];
+            if (from.Kind == NodeKind.Group || to.Kind == NodeKind.Group) return false;
+            double y = from.CurrentTop.Y + from.Outputs[edge.FromPort].Y;
+            if (Math.Abs(y - to.CurrentTop.Y - to.Inputs[edge.ToPort].Y) > 1) return false;
+            double gapY = graph.Options.GapY;
+            for (int c = fromRank + 1; c < toRank; c++)
             {
-                if (!ids.Contains(edge.From) || ranks[edge.To] - ranks[edge.From] <= 1) continue;
-                var from = graph.ById[edge.From];
-                var to = graph.ById[edge.To];
-                if (from.Kind == NodeKind.Group || to.Kind == NodeKind.Group) continue;
-                double y = from.CurrentTop.Y + from.Outputs[edge.FromPort].Y;
-                if (Math.Abs(y - to.CurrentTop.Y - to.Inputs[edge.ToPort].Y) > 1) continue;
-                if (!members.Any(n => ranks[n.Id] > ranks[edge.From] && ranks[n.Id] < ranks[edge.To] &&
-                    y > n.CurrentTop.Y - n.Reserve.Top - graph.Options.GapY + 1 + 1e-8 &&
-                    y < n.CurrentTop.Y + n.Height + n.Reserve.Bottom + graph.Options.GapY - 1 - 1e-8)) yield return edge;
+                var col = realColumns[c];
+                for (int i = 0; i < col.Count; i++)
+                {
+                    var n = col[i].Node;
+                    if (y > n.CurrentTop.Y - n.Reserve.Top - gapY + 1 + 1e-8 &&
+                        y < n.CurrentTop.Y + n.Height + n.Reserve.Bottom + gapY - 1 - 1e-8)
+                        return false;
+                }
             }
+            return true;
         }
 
-        private static Dictionary<Guid, Vec2> Reconstruct(Graph graph, List<Node> members,
-            Dictionary<Guid, int> ranks, double anchorX)
+        private static bool ReconstructY(Graph graph, List<Node> members,
+            Dictionary<Guid, int> ranks, out Node[][] realCols, out Dictionary<Guid, OrderItem> items)
         {
-            var columns = Enumerable.Range(0, members.Max(n => ranks[n.Id]) + 1)
-                .Select(c => new List<OrderItem>()).ToArray();
-            var items = members.ToDictionary(n => n.Id, n => new OrderItem { Node = n, Column = ranks[n.Id] });
-            var parent = new Dictionary<OrderItem, OrderItem>();
-            foreach (var node in members)
+            realCols = null;
+            int maxRank = 0;
+            for (int i = 0; i < members.Count; i++)
             {
-                var item = items[node.Id];
-                columns[item.Column].Add(item);
-                parent.Add(item, item);
+                int r = ranks[members[i].Id];
+                if (r > maxRank) maxRank = r;
             }
-            OrderItem Root(OrderItem item)
+            int colCount = maxRank + 1;
+            var columns = new List<OrderItem>[colCount];
+            var realOnly = new List<OrderItem>[colCount];
+            for (int c = 0; c < colCount; c++)
             {
-                if (parent[item] != item)
-                {
-                    parent[item] = Root(parent[item]);
-                }
-                return parent[item];
+                columns[c] = new List<OrderItem>();
+                realOnly[c] = new List<OrderItem>();
             }
-            void Link(OrderItem from, OrderItem to) { parent[Root(to)] = Root(from); }
+            items = new Dictionary<Guid, OrderItem>(members.Count);
+            for (int i = 0; i < members.Count; i++)
+            {
+                var node = members[i];
+                int col = ranks[node.Id];
+                var item = new OrderItem { Node = node, Column = col };
+                item.Root = item;
+                items.Add(node.Id, item);
+                columns[col].Add(item);
+                realOnly[col].Add(item);
+            }
+            static OrderItem FindRoot(OrderItem item)
+            {
+                var root = item;
+                while (root.Root != root) root = root.Root;
+                while (item.Root != root) { var next = item.Root; item.Root = root; item = next; }
+                return root;
+            }
+            static void Link(OrderItem from, OrderItem to) { FindRoot(to).Root = FindRoot(from); }
 
-            var lanes = new HashSet<Edge>(VisibleLanes(graph, members, ranks));
-            foreach (var edge in graph.Edges)
+            var edges = graph.Edges;
+            for (int i = 0; i < edges.Length; i++)
             {
+                var edge = edges[i];
                 if (!items.TryGetValue(edge.From, out var from)) continue;
                 var to = items[edge.To];
                 bool groupLink = Placement.GroupLink(from.Node, to.Node);
@@ -146,37 +268,57 @@ namespace HopperFormat.Layout
                 if (Math.Abs(y - targetY) > 1) continue;
                 if (to.Column - from.Column > 1)
                 {
-                    if (!lanes.Contains(edge)) continue;
+                    if (!IsVisibleLane(graph, edge, from.Column, to.Column, realOnly)) continue;
                     for (int c = from.Column + 1; c < to.Column; c++)
                     {
                         var lane = new OrderItem { Virtual = true, Column = c,
                             Node = new Node { CurrentTop = new Vec2(0, y) } };
+                        lane.Root = lane;
                         columns[c].Add(lane);
-                        parent.Add(lane, lane);
                         Link(from, lane);
                     }
                 }
                 Link(from, to);
             }
-            foreach (var column in columns)
-                column.Sort((a, b) => {
-                    int comparison = a.Node.CurrentTop.Y.CompareTo(b.Node.CurrentTop.Y);
-                    if (comparison == 0) comparison = a.Virtual.CompareTo(b.Virtual);
-                    return comparison == 0 ? a.Node.Id.CompareTo(b.Node.Id) : comparison;
-                });
-            var roots = new Dictionary<OrderItem, OrderItem>();
-            var offsets = new Dictionary<OrderItem, double>();
-            foreach (var item in columns.SelectMany(c => c))
+            for (int c = 0; c < colCount; c++)
             {
-                roots.Add(item, Root(item));
-                // Preserve the visible, rounded offsets. Requiring exact grip
-                // equality would distort groups joined by accidental level wires.
-                offsets.Add(item, item.Node.CurrentTop.Y - Root(item).Node.CurrentTop.Y);
+                var col = columns[c];
+                if (col.Count > 1)
+                    col.Sort((a, b) => {
+                        int comparison = a.Node.CurrentTop.Y.CompareTo(b.Node.CurrentTop.Y);
+                        if (comparison == 0) comparison = a.Virtual.CompareTo(b.Virtual);
+                        return comparison == 0 ? a.Node.Id.CompareTo(b.Node.Id) : comparison;
+                    });
+            }
+            for (int c = 0; c < colCount; c++)
+            {
+                var col = columns[c];
+                for (int i = 0; i < col.Count; i++)
+                {
+                    var item = col[i];
+                    var root = FindRoot(item);
+                    // Preserve the visible, rounded offsets. Requiring exact grip
+                    // equality would distort groups joined by accidental level wires.
+                    item.Offset = item.Node.CurrentTop.Y - root.Node.CurrentTop.Y;
+                }
             }
             // The shared compactor also balances unlinked single-node source
             // groups. Sources with visible level links already belong to their
             // target's rigid group; no alignment priorities are reconstructed.
-            return Placement.Compact(graph, columns, roots, offsets, anchorX, true);
+            if (!Placement.CompactY(graph, columns, true)) return false;
+
+            realCols = new Node[colCount][];
+            for (int c = 0; c < colCount; c++)
+            {
+                var col = columns[c];
+                int rCount = realOnly[c].Count;
+                var arr = new Node[rCount];
+                int k = 0;
+                for (int i = 0; i < col.Count; i++)
+                    if (!col[i].Virtual) arr[k++] = col[i].Node;
+                realCols[c] = arr;
+            }
+            return true;
         }
     }
 }

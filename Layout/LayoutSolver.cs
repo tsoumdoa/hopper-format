@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace HopperFormat.Layout
 {
@@ -8,63 +7,89 @@ namespace HopperFormat.Layout
     {
         public static Result Solve(Snapshot snapshot)
         {
+            try { return SolveCore(snapshot); }
+            catch (ColumnWindows.WindowLimitException)
+            {
+                return new Result { Diagnostic = "Too many external wire constraints. Format a smaller selection." };
+            }
+        }
+
+        private static Result SolveCore(Snapshot snapshot)
+        {
             Graph original;
             string diagnostic;
             if (!Graph.TryCreate(snapshot, out original, out diagnostic))
                 return new Result { Success = false, Diagnostic = diagnostic };
-            var anchor = original.Nodes.Length == 0 ? new Vec2(0, 0) : new Vec2(
-                original.Nodes.Min(n => n.CurrentTop.X), original.Nodes.Min(n => n.CurrentTop.Y));
+            var anchor = MinTop(original.Nodes);
             var result = new Result { Success = true, Anchor = anchor };
             var log = new List<string>();
             var graph = original;
-            bool windows = ColumnWindows.HasOutsideX(original);
-            Dictionary<Guid, Vec2> tops = new Dictionary<Guid, Vec2>();
-            var matched = FixedPoint.TryMatch(graph, anchor, out var fixedRanks, out var islands, out var ranks);
+            bool windows = original.HasOutsideX;
+            Dictionary<Guid, Vec2> tops = new Dictionary<Guid, Vec2>(original.Nodes.Length);
+            var matched = FixedPoint.TryMatch(graph, anchor, out var fixedRanks, out var islands, out var ranks, out bool windowsPrepared);
+            var originalIslands = islands;
+            result.IslandCount = originalIslands.Count;
+            var roundAnchor = anchor;
             for (int round = 1; round <= 3; round++)
             {
-                // Rounding may move the union by a fraction of a unit. A feedback
-                // snapshot must use its own union, just as the next public Solve does.
-                var roundAnchor = graph.Nodes.Length == 0 ? anchor : new Vec2(
-                    graph.Nodes.Min(n => n.CurrentTop.X), graph.Nodes.Min(n => n.CurrentTop.Y));
                 if (round == 1 && matched)
                 {
-                    tops = graph.Nodes.ToDictionary(n => n.Id, n => n.CurrentTop);
+                    for (int i = 0; i < graph.Nodes.Length; i++)
+                    {
+                        var n = graph.Nodes[i];
+                        tops[n.Id] = n.CurrentTop;
+                    }
                     result.Ranks = fixedRanks;
                     result.Rounds = round;
-                    int crossings = graph.Edges.Length == 0 ? 0 : islands.Sum(island =>
-                        new Ordering(graph, island, fixedRanks, false).Before);
+                    int crossings = 0;
+                    if (graph.Edges.Length > 0)
+                        for (int idx = 0; idx < islands.Count; idx++)
+                            crossings += new Ordering(graph, islands[idx], fixedRanks, false).Before;
                     result.CrossingsBefore = result.CrossingsAfter = crossings;
                     log.Add("Round " + round + ": crossings " + result.CrossingsBefore + " -> " +
                         result.CrossingsAfter + "; rounded column layout is a fixed point.");
                     break;
                 }
-                tops = new Dictionary<Guid, Vec2>();
-                ColumnWindows.Prepare(graph, islands, ranks, roundAnchor.X);
+                tops = new Dictionary<Guid, Vec2>(graph.Nodes.Length);
+                if (!windowsPrepared)
+                    ColumnWindows.Prepare(graph, islands, ranks, roundAnchor.X);
                 int before = 0, after = 0;
                 if (graph.Edges.Length == 0)
                 {
                     double y = roundAnchor.Y;
                     double x = ColumnWindows.Place(graph, new[] { graph.Nodes }, roundAnchor.X, true).Left[0];
-                    foreach (var node in graph.Nodes)
+                    for (int i = 0; i < graph.Nodes.Length; i++)
                     {
+                        var node = graph.Nodes[i];
                         tops[node.Id] = new Vec2(x, y);
-                        y += node.Height + Placement.UnconnectedGap(graph, node);
+                        y += node.Height + Placement.UnconnectedGap(graph, i);
                     }
                 }
                 else
                 {
                     double nextY = roundAnchor.Y;
                     bool firstIsland = true;
-                    foreach (var island in islands)
+                    for (int idx = 0; idx < islands.Count; idx++)
                     {
+                        var island = islands[idx];
                         var ordering = new Ordering(graph, island, ranks);
                         bool islandWindows = ColumnWindows.HasOutsideX(graph, island);
                         // Feedback needed by a different island must not rephase
                         // this island's packed X. Keep its original anchor while
                         // settling Y; the next public solve recognizes the output.
                         // Keep the legacy feedback phase for a single island.
-                        double islandX = islandWindows || islands.Count == 1 ? ColumnWindows.OldLeft(island) :
-                            island.Min(n => original.ById[n.Id].CurrentTop.X);
+                        double islandX;
+                        if (islandWindows || islands.Count == 1)
+                            islandX = ColumnWindows.OldLeft(island);
+                        else
+                        {
+                            islandX = double.PositiveInfinity;
+                            for (int i = 0; i < island.Count; i++)
+                            {
+                                double ox = original.ById[island[i].Id].CurrentTop.X;
+                                if (ox < islandX) islandX = ox;
+                            }
+                        }
                         var placed = Placement.Place(graph, ordering, ranks, islandX);
                         if (placed == null)
                             return new Result { Success = false, Diagnostic = "Layout compaction failed: constraint cycle." };
@@ -72,20 +97,47 @@ namespace HopperFormat.Layout
                         after += ordering.After;
                         // Keep the first island's raw anchor; later islands clear
                         // the previous envelope from their own tag tops.
-                        double minY = island.Min(n => placed[n.Id].Y - (firstIsland ? 0 : n.Reserve.Top));
-                        double minX = island.Min(n => placed[n.Id].X);
-                        foreach (var node in island)
-                            tops[node.Id] = new Vec2(placed[node.Id].X + (islandWindows ? 0 : islandX - minX), placed[node.Id].Y + nextY - minY);
-                        nextY = island.Max(n => tops[n.Id].Y + n.Height + n.Reserve.Bottom) + Placement.IslandGap(graph, island, islands.SkipWhile(i => i != island).Skip(1).FirstOrDefault() ?? new List<Node>());
+                        double minY = double.PositiveInfinity;
+                        double minX = double.PositiveInfinity;
+                        for (int i = 0; i < island.Count; i++)
+                        {
+                            var node = island[i];
+                            var p = placed[node.Id];
+                            double py = p.Y - (firstIsland ? 0 : node.Reserve.Top);
+                            if (py < minY) minY = py;
+                            if (p.X < minX) minX = p.X;
+                        }
+                        double shiftX = islandWindows ? 0 : islandX - minX;
+                        double maxBottom = double.NegativeInfinity;
+                        for (int i = 0; i < island.Count; i++)
+                        {
+                            var node = island[i];
+                            var p = placed[node.Id];
+                            var top = new Vec2(p.X + shiftX, p.Y + nextY - minY);
+                            tops[node.Id] = top;
+                            double b = top.Y + node.Height + node.Reserve.Bottom;
+                            if (b > maxBottom) maxBottom = b;
+                        }
+                        var nextIsland = idx + 1 < islands.Count ? islands[idx + 1] : null;
+                        nextY = maxBottom + Placement.IslandGap(graph, island, nextIsland);
                         firstIsland = false;
                     }
                 }
                 if (tops.Count > 0)
                 {
-                    double dx = graph.Edges.Length == 0 && !windows ? roundAnchor.X - graph.Nodes.Min(n => tops[n.Id].X) : 0;
-                    double dy = roundAnchor.Y - graph.Nodes.Min(n => tops[n.Id].Y);
-                    foreach (var node in graph.Nodes)
+                    double minTopX = double.PositiveInfinity, minTopY = double.PositiveInfinity;
+                    var nodes = graph.Nodes;
+                    for (int i = 0; i < nodes.Length; i++)
                     {
+                        var t = tops[nodes[i].Id];
+                        if (t.X < minTopX) minTopX = t.X;
+                        if (t.Y < minTopY) minTopY = t.Y;
+                    }
+                    double dx = graph.Edges.Length == 0 && !windows ? roundAnchor.X - minTopX : 0;
+                    double dy = roundAnchor.Y - minTopY;
+                    for (int i = 0; i < nodes.Length; i++)
+                    {
+                        var node = nodes[i];
                         var top = tops[node.Id];
                         tops[node.Id] = new Vec2(Round(top.X + dx + node.PivotOffset.X) - node.PivotOffset.X,
                             Round(top.Y + dy + node.PivotOffset.Y) - node.PivotOffset.Y);
@@ -96,17 +148,25 @@ namespace HopperFormat.Layout
                 if (round == 1) result.CrossingsBefore = before;
                 result.CrossingsAfter = after;
                 log.Add("Round " + round + ": crossings " + before + " -> " + after + ".");
-                if (graph.Nodes.All(n => Same(n.CurrentTop, tops[n.Id]))) break;
-                if (!Graph.TryCreate(WithTops(snapshot, tops), out graph, out diagnostic))
+                bool unchanged = true;
+                for (int i = 0; i < graph.Nodes.Length; i++)
+                {
+                    var n = graph.Nodes[i];
+                    if (!Same(n.CurrentTop, tops[n.Id])) { unchanged = false; break; }
+                }
+                if (unchanged) break;
+                if (!Graph.TryWithTops(original, tops, out graph, out diagnostic))
                     return new Result { Success = false, Diagnostic = "Rounded layout is invalid: " + diagnostic };
-                var placedAnchor = graph.Nodes.Length == 0 ? anchor : new Vec2(
-                    graph.Nodes.Min(n => n.CurrentTop.X), graph.Nodes.Min(n => n.CurrentTop.Y));
-                if (FixedPoint.TryMatch(graph, placedAnchor, out fixedRanks, out islands, out ranks))
+                // Rounding may move the union by a fraction of a unit. A feedback
+                // snapshot must use its own union, just as the next public Solve does.
+                var placedAnchor = graph.Nodes.Length == 0 ? anchor : MinTop(graph.Nodes);
+                if (FixedPoint.TryMatch(graph, placedAnchor, out fixedRanks, out islands, out ranks, out windowsPrepared))
                 {
                     result.Ranks = fixedRanks;
                     log.Add("Verified rounded fixed point.");
                     break;
                 }
+                roundAnchor = placedAnchor;
                 if (round == 3)
                 {
                     result.Unstable = true;
@@ -119,45 +179,84 @@ namespace HopperFormat.Layout
             {
                 // Correct accumulated rounding drift against the original envelope.
                 // Integral translations preserve integral pivots and fixed points.
-                double dx = graph.Edges.Length == 0 && !windows ? Round(anchor.X - tops.Values.Min(t => t.X)) : 0;
-                double dy = Round(anchor.Y - tops.Values.Min(t => t.Y));
+                double minTopX = double.PositiveInfinity, minTopY = double.PositiveInfinity;
+                foreach (var t in tops.Values)
+                {
+                    if (t.X < minTopX) minTopX = t.X;
+                    if (t.Y < minTopY) minTopY = t.Y;
+                }
+                double dx = graph.Edges.Length == 0 && !windows ? Round(anchor.X - minTopX) : 0;
+                double dy = Round(anchor.Y - minTopY);
                 if (original.Edges.Length > 0)
                 {
-                    var originalIslands = Ranking.Assign(original, out _);
-                    foreach (var island in originalIslands)
+                    for (int idx = 0; idx < originalIslands.Count; idx++)
                     {
+                        var island = originalIslands[idx];
                         if (ColumnWindows.HasOutsideX(original, island)) continue;
-                        double islandDx = Round(ColumnWindows.OldLeft(island) - island.Min(n => tops[n.Id].X));
-                        foreach (var node in island)
-                            tops[node.Id] = new Vec2(tops[node.Id].X + islandDx, tops[node.Id].Y);
+                        double minIslandX = double.PositiveInfinity;
+                        for (int i = 0; i < island.Count; i++)
+                        {
+                            double x = tops[island[i].Id].X;
+                            if (x < minIslandX) minIslandX = x;
+                        }
+                        double islandDx = Round(ColumnWindows.OldLeft(island) - minIslandX);
+                        if (islandDx != 0)
+                            for (int i = 0; i < island.Count; i++)
+                            {
+                                var id = island[i].Id;
+                                var t = tops[id];
+                                tops[id] = new Vec2(t.X + islandDx, t.Y);
+                            }
                     }
                 }
-                foreach (var node in original.Nodes)
-                    tops[node.Id] = new Vec2(tops[node.Id].X + dx, tops[node.Id].Y + dy);
+                if (dx != 0 || dy != 0)
+                {
+                    var origNodes = original.Nodes;
+                    for (int i = 0; i < origNodes.Length; i++)
+                    {
+                        var id = origNodes[i].Id;
+                        var t = tops[id];
+                        tops[id] = new Vec2(t.X + dx, t.Y + dy);
+                    }
+                }
             }
             result.Tops = new SortedDictionary<Guid, Vec2>(tops);
-            result.Moves = original.Nodes.OrderBy(n => n.Id).Where(n =>
-                Round(n.CurrentTop.X + n.PivotOffset.X) != Round(tops[n.Id].X + n.PivotOffset.X) ||
-                Round(n.CurrentTop.Y + n.PivotOffset.Y) != Round(tops[n.Id].Y + n.PivotOffset.Y))
-                .Select(n => new Move { Id = n.Id, Pivot = new Vec2(Round(tops[n.Id].X + n.PivotOffset.X),
-                    Round(tops[n.Id].Y + n.PivotOffset.Y)) }).ToArray();
+            var moves = new List<Move>();
+            var origSorted = new Node[original.Nodes.Length];
+            Array.Copy(original.Nodes, origSorted, original.Nodes.Length);
+            Array.Sort(origSorted, (a, b) => a.Id.CompareTo(b.Id));
+            for (int i = 0; i < origSorted.Length; i++)
+            {
+                var n = origSorted[i];
+                var top = tops[n.Id];
+                double newPx = Round(top.X + n.PivotOffset.X);
+                double newPy = Round(top.Y + n.PivotOffset.Y);
+                if (Round(n.CurrentTop.X + n.PivotOffset.X) != newPx ||
+                    Round(n.CurrentTop.Y + n.PivotOffset.Y) != newPy)
+                    moves.Add(new Move { Id = n.Id, Pivot = new Vec2(newPx, newPy) });
+            }
+            result.Moves = moves.ToArray();
             result.Log = log.ToArray();
             return result;
+        }
+
+        private static Vec2 MinTop(Node[] nodes)
+        {
+            if (nodes.Length == 0) return new Vec2(0, 0);
+            double minX = nodes[0].CurrentTop.X, minY = nodes[0].CurrentTop.Y;
+            for (int i = 1; i < nodes.Length; i++)
+            {
+                var t = nodes[i].CurrentTop;
+                if (t.X < minX) minX = t.X;
+                if (t.Y < minY) minY = t.Y;
+            }
+            return new Vec2(minX, minY);
         }
 
         // Translation-invariant tie breaking, including negative canvas coordinates.
         internal static double Round(double value) { return Math.Floor(value + 0.5); }
 
         private static bool Same(Vec2 a, Vec2 b) { return Math.Abs(a.X - b.X) < 1e-8 && Math.Abs(a.Y - b.Y) < 1e-8; }
-
-        private static Snapshot WithTops(Snapshot snapshot, Dictionary<Guid, Vec2> tops)
-        {
-            return new Snapshot { Edges = snapshot.Edges, Inbound = snapshot.Inbound, Outbound = snapshot.Outbound,
-                Options = snapshot.Options, Nodes = snapshot.Nodes.Select(n => new Node { Id = n.Id, Label = n.Label,
-                    Width = n.Width, Height = n.Height, PivotOffset = n.PivotOffset, CurrentTop = tops[n.Id],
-                    Kind = n.Kind, Widget = n.Widget, ParamRole = n.ParamRole, AlignRight = n.AlignRight, Reserve = n.Reserve, NodeGaps = n.NodeGaps,
-                    Inputs = n.Inputs, Outputs = n.Outputs }).ToArray() };
-        }
     }
 }
 

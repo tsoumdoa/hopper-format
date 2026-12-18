@@ -34,10 +34,16 @@ namespace HopperFormat
             var obstacles = new List<Box>();
             var membership = new GroupMembership.Index(document);
             capture.Membership = membership;
+            var cache = new SelectionSnapshot.CaptureCache();
             var roots = membership.Roots;
-            var grouped = new HashSet<Guid>(membership.Members.Values.SelectMany(ids => ids));
-            foreach (var obj in document.Objects.Where(o => !(o is GH_Group) && !grouped.Contains(o.InstanceGuid)))
+            var grouped = new HashSet<Guid>();
+            foreach (var ids in membership.Members.Values)
+                for (int i = 0; i < ids.Length; i++) grouped.Add(ids[i]);
+            var docObjects = document.Objects;
+            for (int i = 0; i < docObjects.Count; i++)
             {
+                var obj = docObjects[i];
+                if (obj is GH_Group || grouped.Contains(obj.InstanceGuid)) continue;
                 AddObstacle(obj);
                 if (obj.Attributes != null && FormatAllSolver.Measurable(Bounds(obj))) capture.looseObjects[obj.InstanceGuid] = obj;
             }
@@ -50,7 +56,7 @@ namespace HopperFormat
                 {
                     try
                     {
-                        inner = SelectionSnapshot.Capture(document, options, new[] { root }, membership);
+                        inner = SelectionSnapshot.Capture(document, options, new[] { root }, membership, cache);
                         reason = inner.Diagnostic;
                         capture.Log.AddRange(inner.Skipped);
                     }
@@ -79,8 +85,9 @@ namespace HopperFormat
             }
             // Membership cycles can have no top-level root. Keep their visible objects fixed too.
             var reached = new HashSet<Guid>(roots.SelectMany(g => membership.Descendants(g)).Concat(roots.Select(g => g.InstanceGuid)));
-            foreach (var group in document.Objects.OfType<GH_Group>().Where(g => !reached.Contains(g.InstanceGuid)))
+            foreach (var group in membership.Groups.Values)
             {
+                if (reached.Contains(group.InstanceGuid)) continue;
                 var bounds = ObstacleGroup(group);
                 targets.Add(new FormatAllTarget { Id = group.InstanceGuid, Label = SelectionSnapshot.DescribeGroup(document, group, membership), Bounds = bounds,
                     RigidGroupBoxes = membership.Descendants(group).Concat(new[] { group.InstanceGuid }).Distinct()
@@ -88,8 +95,11 @@ namespace HopperFormat
                         .ToDictionary(g => g.InstanceGuid, g => Bounds(g)),
                     Fixed = true, SkipReason = membership.FormatAllDiagnostic(group) ?? "No top-level ownership root" });
             }
+            var groupTags = new Dictionary<Guid, Vec2>(membership.Groups.Count);
+            foreach (var pair in membership.Groups)
+                groupTags.Add(pair.Key, cache.TagSizes.TryGetValue(pair.Key, out var cachedTag) ? cachedTag : GroupTag.Measure(pair.Value));
             capture.Snapshot = new FormatAllSnapshot { Targets = targets, Obstacles = obstacles, Options = options,
-                GroupTags = document.Objects.OfType<GH_Group>().ToDictionary(g => g.InstanceGuid, GroupTag.Measure),
+                GroupTags = groupTags,
                 Wires = BackwardWireCapture.Capture(document),
                 LooseObjects = capture.looseObjects.Values.Select(obj => new NonNodeMember { Id = obj.InstanceGuid, Label = SelectionSnapshot.Label(obj),
                     Bounds = Bounds(obj), PivotOffset = new Vec2(obj.Attributes.Pivot.X - obj.Attributes.Bounds.X, obj.Attributes.Pivot.Y - obj.Attributes.Bounds.Y) }).ToArray() };
@@ -102,10 +112,13 @@ namespace HopperFormat
             }
             void Measure(IGH_DocumentObject obj)
             {
+                bool isGroup = obj is GH_Group;
+                if (!isGroup && cache.LaidOut.Contains(obj.InstanceGuid)) return;
                 if (obj.Attributes == null) obj.CreateAttributes();
-                if (obj.Attributes == null) throw new InvalidOperationException(obj is GH_Group
+                if (obj.Attributes == null) throw new InvalidOperationException(isGroup
                     ? "no attributes" : "No attributes for '" + SelectionSnapshot.Label(obj) + "'");
                 obj.Attributes.ExpireLayout(); obj.Attributes.PerformLayout();
+                if (!isGroup) cache.LaidOut.Add(obj.InstanceGuid);
             }
             void AddObstacle(IGH_DocumentObject obj)
             {

@@ -27,17 +27,35 @@ namespace HopperFormat
             internal Index(GH_Document document)
             {
                 Document = document;
-                Objects = document.Objects.ToDictionary(o => o.InstanceGuid);
-                ObjectOrder = document.Objects.Select((o, i) => (o.InstanceGuid, i)).ToDictionary(p => p.InstanceGuid, p => p.i);
-                Groups = document.Objects.OfType<GH_Group>().ToDictionary(g => g.InstanceGuid);
-                Members = Groups.Values.ToDictionary(g => g.InstanceGuid, g => g.ObjectIDs.ToArray());
+                var docObjects = document.Objects;
+                int count = docObjects.Count;
+                Objects = new Dictionary<Guid, IGH_DocumentObject>(count);
+                ObjectOrder = new Dictionary<Guid, int>(count);
+                Groups = new Dictionary<Guid, GH_Group>();
+                for (int i = 0; i < count; i++)
+                {
+                    var o = docObjects[i];
+                    var id = o.InstanceGuid;
+                    Objects.Add(id, o);
+                    ObjectOrder.Add(id, i);
+                    if (o is GH_Group g) Groups.Add(id, g);
+                }
+                Members = new Dictionary<Guid, Guid[]>(Groups.Count);
                 foreach (var group in Groups.Values)
-                    foreach (var id in Members[group.InstanceGuid])
+                {
+                    var ids = group.ObjectIDs.ToArray();
+                    Members.Add(group.InstanceGuid, ids);
+                    for (int i = 0; i < ids.Length; i++)
                     {
-                        if (!parents.TryGetValue(id, out var list)) parents[id] = list = new List<Guid>();
+                        if (!parents.TryGetValue(ids[i], out var list)) parents[ids[i]] = list = new List<Guid>(1);
                         list.Add(group.InstanceGuid);
                     }
-                Roots = Groups.Values.Where(g => !parents.ContainsKey(g.InstanceGuid)).OrderBy(g => g.InstanceGuid).ToArray();
+                }
+                var roots = new List<GH_Group>();
+                foreach (var group in Groups.Values)
+                    if (!parents.ContainsKey(group.InstanceGuid)) roots.Add(group);
+                roots.Sort((a, b) => a.InstanceGuid.CompareTo(b.InstanceGuid));
+                Roots = roots.ToArray();
             }
 
             internal HashSet<Guid> Descendants(GH_Group root)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace HopperFormat.Layout
 {
@@ -44,75 +45,203 @@ namespace HopperFormat.Layout
         public static FormatAllResult Solve(FormatAllSnapshot snapshot)
         {
             var solved = new List<(FormatAllTarget Target, Result Result)>();
-            var obstacles = snapshot.Obstacles.ToList();
+            var obstacles = new List<Box>(snapshot.Obstacles);
             var log = new List<string>();
             var notices = new List<string>();
             void Notice(string line) { log.Add(line); notices.Add(line); }
             int skipped = 0, formatted = 0;
-            var targetGroups = new Dictionary<Guid, HierarchyGroup[]>();
-            var nodeIds = new Dictionary<Guid, Guid[]>();
+
+            var sortedTargets = new FormatAllTarget[snapshot.Targets.Count];
+            for (int i = 0; i < snapshot.Targets.Count; i++) sortedTargets[i] = snapshot.Targets[i];
+            Array.Sort(sortedTargets, (a, b) => a.Id.CompareTo(b.Id));
+
+            var targetGroups = new Dictionary<Guid, HierarchyGroup[]>(sortedTargets.Length);
+            var nodeIds = new Dictionary<Guid, Guid[]>(sortedTargets.Length);
             var failures = new Dictionary<Guid, string>();
-            var physicalMembers = new Dictionary<Guid, Dictionary<Guid, NonNodeMember>>();
-            var originalBoxes = new Dictionary<Guid, Dictionary<Guid, Box>>();
-            foreach (var target in snapshot.Targets.OrderBy(t => t.Id))
+            var physicalMembers = new Dictionary<Guid, Dictionary<Guid, NonNodeMember>>(sortedTargets.Length);
+            var originalBoxes = new Dictionary<Guid, Dictionary<Guid, Box>>(sortedTargets.Length);
+            var targetsByNode = new Dictionary<Guid, List<FormatAllTarget>>();
+            var hasLockedGroup = new Dictionary<Guid, bool>(sortedTargets.Length);
+
+            for (int ti = 0; ti < sortedTargets.Length; ti++)
             {
+                var target = sortedTargets[ti];
                 try
                 {
-                    targetGroups[target.Id] = target.Hierarchy == null ? Array.Empty<HierarchyGroup>() : target.Hierarchy.Groups.SelectMany(Groups).ToArray();
-                    nodeIds[target.Id] = targetGroups[target.Id].SelectMany(g => g.Nodes).Select(n => n.Id).Concat(target.RigidNodeIds).Distinct().ToArray();
-                    physicalMembers[target.Id] = PhysicalMembers(target).ToDictionary(n => n.Id);
-                    originalBoxes[target.Id] = OriginalBoxes(target);
+                    HierarchyGroup[] groups;
+                    if (target.Hierarchy == null || target.Hierarchy.Groups.Count == 0)
+                        groups = Array.Empty<HierarchyGroup>();
+                    else
+                    {
+                        var gList = new List<HierarchyGroup>();
+                        var seenG = new HashSet<Guid>();
+                        for (int i = 0; i < target.Hierarchy.Groups.Count; i++)
+                            CollectGroups(target.Hierarchy.Groups[i], seenG, gList);
+                        groups = gList.ToArray();
+                    }
+                    targetGroups[target.Id] = groups;
+
+                    bool anyLocked = false;
+                    var nSet = new HashSet<Guid>();
+                    for (int i = 0; i < groups.Length; i++)
+                    {
+                        var g = groups[i];
+                        if (g.Locked) anyLocked = true;
+                        for (int j = 0; j < g.Nodes.Count; j++) nSet.Add(g.Nodes[j].Id);
+                    }
+                    for (int i = 0; i < target.RigidNodeIds.Count; i++) nSet.Add(target.RigidNodeIds[i]);
+                    var nArr = new Guid[nSet.Count];
+                    nSet.CopyTo(nArr);
+                    nodeIds[target.Id] = nArr;
+                    hasLockedGroup[target.Id] = anyLocked;
+                    physicalMembers[target.Id] = PhysicalMembers(target, groups);
+                    if (target.RigidGroupBoxes == null) throw new ArgumentNullException(nameof(target.RigidGroupBoxes));
                 }
                 catch (Exception error)
                 {
                     failures[target.Id] = error.Message;
                     targetGroups[target.Id] = Array.Empty<HierarchyGroup>();
-                    nodeIds[target.Id] = target.RigidNodeIds.ToArray();
-                    physicalMembers[target.Id] = target.RigidMembers.GroupBy(n => n.Id).ToDictionary(g => g.Key, g => g.First());
-                    originalBoxes[target.Id] = target.RigidGroupBoxes.ToDictionary(p => p.Key, p => p.Value);
-                    originalBoxes[target.Id][target.Id] = target.Bounds;
+                    var nArr = new Guid[target.RigidNodeIds.Count];
+                    for (int i = 0; i < nArr.Length; i++) nArr[i] = target.RigidNodeIds[i];
+                    nodeIds[target.Id] = nArr;
+                    hasLockedGroup[target.Id] = false;
+                    var pm = new Dictionary<Guid, NonNodeMember>(target.RigidMembers.Count);
+                    for (int i = 0; i < target.RigidMembers.Count; i++) pm.TryAdd(target.RigidMembers[i].Id, target.RigidMembers[i]);
+                    physicalMembers[target.Id] = pm;
+                    var ob = new Dictionary<Guid, Box>(target.RigidGroupBoxes);
+                    ob[target.Id] = target.Bounds;
+                    originalBoxes[target.Id] = ob;
+                }
+
+                var tNodes = nodeIds[target.Id];
+                for (int i = 0; i < tNodes.Length; i++)
+                {
+                    if (!targetsByNode.TryGetValue(tNodes[i], out var list)) targetsByNode.Add(tNodes[i], list = new List<FormatAllTarget>(1));
+                    list.Add(target);
                 }
             }
+
             // A non-nested label is an annotation on its node, not a second
             // independently movable owner. Use the containing root (or stable label).
             var aliases = new Dictionary<Guid, Guid>();
-            foreach (var target in snapshot.Targets.Where(t => nodeIds[t.Id].Length == 1).OrderBy(t => t.Id))
+            for (int ti = 0; ti < sortedTargets.Length; ti++)
             {
-                var owner = snapshot.Targets.Where(t => nodeIds[t.Id].Contains(nodeIds[target.Id][0]))
-                    .OrderBy(t => nodeIds[t.Id].Length == 1 ? 1 : 0).ThenBy(t => t.Id).First();
-                if (owner.Id != target.Id) aliases.Add(target.Id, owner.Id);
+                var target = sortedTargets[ti];
+                var tNodes = nodeIds[target.Id];
+                if (tNodes.Length != 1) continue;
+                var candidates = targetsByNode[tNodes[0]];
+                FormatAllTarget owner = null;
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    var cand = candidates[i];
+                    if (owner == null) { owner = cand; continue; }
+                    int cSingle = (nodeIds[cand.Id].Length == 1 ? 1 : 0).CompareTo(nodeIds[owner.Id].Length == 1 ? 1 : 0);
+                    if (cSingle < 0 || (cSingle == 0 && cand.Id.CompareTo(owner.Id) < 0)) owner = cand;
+                }
+                if (owner != null && owner.Id != target.Id) aliases.Add(target.Id, owner.Id);
             }
-            var ownership = snapshot.Targets.Where(t => !aliases.ContainsKey(t.Id) && nodeIds[t.Id].Length != 1)
-                .SelectMany(t => targetGroups[t.Id].SelectMany(g => ObjectIds(g, new HashSet<Guid>())).Distinct()
-                    .Select(id => (Id: id, Target: t.Id)))
-                .GroupBy(p => p.Id).Where(g => g.Select(p => p.Target).Distinct().Count() > 1)
-                .SelectMany(g => g.Select(p => p.Target)).ToHashSet();
-            var lockedNodes = snapshot.Targets.Where(t => t.Fixed || targetGroups[t.Id].Any(g => g.Locked))
-                .SelectMany(t => nodeIds[t.Id]).ToHashSet();
-            foreach (var target in snapshot.Targets.Where(t => !aliases.ContainsKey(t.Id)).OrderBy(t => t.Id))
+
+            var objectOwner = new Dictionary<Guid, Guid>();
+            var ownership = new HashSet<Guid>();
+            var lockedNodes = new HashSet<Guid>();
+            for (int ti = 0; ti < sortedTargets.Length; ti++)
             {
-                bool sharedLock = nodeIds[target.Id].Any(lockedNodes.Contains);
+                var target = sortedTargets[ti];
+                if (target.Fixed || hasLockedGroup[target.Id])
+                {
+                    var tNodes = nodeIds[target.Id];
+                    for (int i = 0; i < tNodes.Length; i++) lockedNodes.Add(tNodes[i]);
+                }
+                if (aliases.ContainsKey(target.Id) || nodeIds[target.Id].Length == 1) continue;
+                var groups = targetGroups[target.Id];
+                var seenIds = new HashSet<Guid>();
+                for (int gi = 0; gi < groups.Length; gi++)
+                {
+                    var g = groups[gi];
+                    if (seenIds.Add(g.Id)) RecordOwnership(g.Id, target.Id);
+                    for (int i = 0; i < g.Nodes.Count; i++)
+                        if (seenIds.Add(g.Nodes[i].Id)) RecordOwnership(g.Nodes[i].Id, target.Id);
+                    for (int i = 0; i < g.NonNodes.Count; i++)
+                        if (seenIds.Add(g.NonNodes[i].Id)) RecordOwnership(g.NonNodes[i].Id, target.Id);
+                }
+            }
+            void RecordOwnership(Guid objId, Guid targetId)
+            {
+                if (!objectOwner.TryAdd(objId, targetId))
+                {
+                    var first = objectOwner[objId];
+                    if (first != targetId)
+                    {
+                        ownership.Add(first);
+                        ownership.Add(targetId);
+                    }
+                }
+            }
+
+            int targetCount = sortedTargets.Length;
+            var preReasons = new string[targetCount];
+            var sharedLocks = new bool[targetCount];
+            var toSolve = new List<int>(targetCount);
+            for (int ti = 0; ti < targetCount; ti++)
+            {
+                var target = sortedTargets[ti];
+                if (aliases.ContainsKey(target.Id)) continue;
+                bool sharedLock = false;
+                if (lockedNodes.Count > 0)
+                {
+                    var tNodes = nodeIds[target.Id];
+                    for (int i = 0; i < tNodes.Length; i++)
+                        if (lockedNodes.Contains(tNodes[i])) { sharedLock = true; break; }
+                }
+                sharedLocks[ti] = sharedLock;
                 var reason = target.SkipReason ?? (failures.TryGetValue(target.Id, out var failure) ? failure : null) ?? (ownership.Contains(target.Id) ? "Overlapping membership between top-level groups" :
                     sharedLock ? "Selection belongs to locked or fixed group" : null);
-                Result result = null;
+                preReasons[ti] = reason;
+                if (reason == null && target.Hierarchy != null) toSolve.Add(ti);
+            }
+
+            var innerResults = new Result[targetCount];
+            var innerErrors = new string[targetCount];
+            void SolveOne(int ti)
+            {
+                var target = sortedTargets[ti];
                 try
                 {
-                    if (reason == null && target.Hierarchy != null)
+                    var h = target.Hierarchy;
+                    // Tidy will move these roots after their independent solves.
+                    var strippedIn = h.Inbound.Count == 0 ? Array.Empty<ExternalInbound>() : new ExternalInbound[h.Inbound.Count];
+                    for (int i = 0; i < strippedIn.Length; i++)
                     {
-                        var h = target.Hierarchy;
-                        // Tidy will move these roots after their independent solves.
-                        result = HierarchySolver.Solve(new HierarchySnapshot { Groups = h.Groups, LooseNodes = h.LooseNodes,
-                            Edges = h.Edges, Options = h.Options,
-                            Inbound = h.Inbound.Select(e => new ExternalInbound { Node = e.Node, Port = e.Port,
-                                SourceGripY = e.SourceGripY, SourceObjectId = e.SourceObjectId }).ToArray(),
-                            Outbound = h.Outbound.Select(e => new ExternalOutbound { Node = e.Node, Port = e.Port,
-                                TargetGripY = e.TargetGripY, TargetObjectId = e.TargetObjectId }).ToArray() });
+                        var e = h.Inbound[i];
+                        strippedIn[i] = new ExternalInbound { Node = e.Node, Port = e.Port, SourceGripY = e.SourceGripY, SourceObjectId = e.SourceObjectId };
                     }
-                    reason = reason ?? (result == null ? "Missing hierarchy snapshot" : result.Success ? null : result.Diagnostic);
-                    if (reason == null && !result.GroupBoxes.ContainsKey(target.Id)) reason = "no measurable members";
+                    var strippedOut = h.Outbound.Count == 0 ? Array.Empty<ExternalOutbound>() : new ExternalOutbound[h.Outbound.Count];
+                    for (int i = 0; i < strippedOut.Length; i++)
+                    {
+                        var e = h.Outbound[i];
+                        strippedOut[i] = new ExternalOutbound { Node = e.Node, Port = e.Port, TargetGripY = e.TargetGripY, TargetObjectId = e.TargetObjectId };
+                    }
+                    innerResults[ti] = HierarchySolver.Solve(new HierarchySnapshot { Groups = h.Groups, LooseNodes = h.LooseNodes,
+                        Edges = h.Edges, Options = h.Options, Inbound = strippedIn, Outbound = strippedOut });
                 }
-                catch (Exception error) { reason = error.Message; }
-                bool fixedTarget = target.Fixed || sharedLock || ownership.Contains(target.Id) || targetGroups[target.Id].Any(g => g.Locked)
+                catch (Exception error) { innerErrors[ti] = error.Message; }
+            }
+            int totalSolveNodes = 0;
+            for (int idx = 0; idx < toSolve.Count; idx++) totalSolveNodes += nodeIds[sortedTargets[toSolve[idx]].Id].Length;
+            if (toSolve.Count >= 4 && totalSolveNodes >= 64 && Environment.ProcessorCount > 1)
+                Parallel.For(0, toSolve.Count, idx => SolveOne(toSolve[idx]));
+            else
+                for (int idx = 0; idx < toSolve.Count; idx++) SolveOne(toSolve[idx]);
+
+            for (int ti = 0; ti < targetCount; ti++)
+            {
+                var target = sortedTargets[ti];
+                if (aliases.ContainsKey(target.Id)) continue;
+                bool sharedLock = sharedLocks[ti];
+                var result = innerResults[ti];
+                var reason = preReasons[ti] ?? innerErrors[ti] ?? (result == null ? "Missing hierarchy snapshot" : result.Success ? null : result.Diagnostic);
+                if (reason == null && !result.GroupBoxes.ContainsKey(target.Id)) reason = "no measurable members";
+                bool fixedTarget = target.Fixed || sharedLock || ownership.Contains(target.Id) || hasLockedGroup[target.Id]
                     || result?.FailureKind == FailureKind.Overlap || result?.FailureKind == FailureKind.Locked;
                 if (reason != null)
                 {
@@ -121,13 +250,15 @@ namespace HopperFormat.Layout
                         Measurable(target.Bounds) ? " (moves rigidly)" : " (no measurable outline)"));
                     if (fixedTarget)
                     {
-                        if (Measurable(target.Bounds)) obstacles.Add(Footprint(target, originalBoxes[target.Id]));
+                        if (Measurable(target.Bounds))
+                            obstacles.Add(Footprint(target, GetOriginalBoxes(target)));
                         continue;
                     }
                     if (!Measurable(target.Bounds)) continue;
-                    result = new Result { Success = true,
-                        Tops = physicalMembers[target.Id].ToDictionary(p => p.Key, p => new Vec2(p.Value.Bounds.X, p.Value.Bounds.Y)),
-                        GroupBoxes = originalBoxes[target.Id] };
+                    var pm = physicalMembers[target.Id];
+                    var rigidTops = new Dictionary<Guid, Vec2>(pm.Count);
+                    foreach (var p in pm) rigidTops.Add(p.Key, new Vec2(p.Value.Bounds.X, p.Value.Bounds.Y));
+                    result = new Result { Success = true, Tops = rigidTops, GroupBoxes = GetOriginalBoxes(target) };
                 }
                 else formatted++;
                 solved.Add((target, result));
@@ -136,29 +267,58 @@ namespace HopperFormat.Layout
             }
             if (solved.Count == 0)
             {
-                foreach (var alias in snapshot.Targets.Where(t => aliases.ContainsKey(t.Id)).OrderBy(t => t.Id))
-                { skipped++; Notice(Skipped(alias, "its node belongs to a fixed group") + " (fixed)"); }
+                for (int ti = 0; ti < sortedTargets.Length; ti++)
+                {
+                    var alias = sortedTargets[ti];
+                    if (!aliases.ContainsKey(alias.Id)) continue;
+                    skipped++; Notice(Skipped(alias, "its node belongs to a fixed group") + " (fixed)");
+                }
                 Notice("Format all: 0 formatted, " + skipped + " skipped, 0 dissolved");
                 return new FormatAllResult { Skipped = skipped, Layout = new Result {
                     Diagnostic = "No groups to format", Log = log.ToArray(), Notices = log.ToArray() } };
             }
 
-            var boxes = solved.ToDictionary(s => s.Target.Id, s => s.Result.GroupFootprints.TryGetValue(s.Target.Id, out var footprint)
-                ? footprint : Footprint(s.Target, s.Result.GroupBoxes));
-            var alignmentBoxes = solved.ToDictionary(s => s.Target.Id, s => s.Result.GroupBoxes[s.Target.Id]);
+            var boxes = new Dictionary<Guid, Box>(solved.Count);
+            var alignmentBoxes = new Dictionary<Guid, Box>(solved.Count);
+            var solvedPairs = new (Guid Id, Result Result)[solved.Count];
+            for (int i = 0; i < solved.Count; i++)
+            {
+                var s = solved[i];
+                solvedPairs[i] = (s.Target.Id, s.Result);
+                boxes.Add(s.Target.Id, s.Result.GroupFootprints.TryGetValue(s.Target.Id, out var footprint)
+                    ? footprint : Footprint(s.Target, s.Result.GroupBoxes));
+                alignmentBoxes.Add(s.Target.Id, s.Result.GroupBoxes[s.Target.Id]);
+            }
             // Preserve the existing geometric fixed point, including an ordinary
             // tidy result retained when rigid wire constraints were infeasible.
             // With no inner or outer moves there can be no newly backward wire.
             Result ordinary = null;
-            bool innerStill = solved.All(s => s.Result.Tops.All(p => {
-                var b = physicalMembers[s.Target.Id][p.Key].Bounds;
-                return SamePivot(p.Value.X, b.X) && SamePivot(p.Value.Y, b.Y);
-            }));
+            bool innerStill = true;
+            if (snapshot.Wires.Count > 0)
+            {
+                for (int i = 0; i < solved.Count && innerStill; i++)
+                {
+                    var s = solved[i];
+                    var pm = physicalMembers[s.Target.Id];
+                    foreach (var p in s.Result.Tops)
+                    {
+                        var b = pm[p.Key].Bounds;
+                        if (!SamePivot(p.Value.X, b.X) || !SamePivot(p.Value.Y, b.Y)) { innerStill = false; break; }
+                    }
+                }
+            }
             if (snapshot.Wires.Count > 0 && innerStill) ordinary = GroupTidy.Solve(boxes, obstacles, snapshot.Options, null, alignmentBoxes);
-            bool fixedPoint = ordinary != null && ordinary.Success && boxes.All(p =>
-                SamePivot(p.Value.X, ordinary.GroupBoxes[p.Key].X) && SamePivot(p.Value.Y, ordinary.GroupBoxes[p.Key].Y));
+            bool fixedPoint = ordinary != null && ordinary.Success;
+            if (fixedPoint)
+            {
+                foreach (var p in boxes)
+                {
+                    var ob = ordinary.GroupBoxes[p.Key];
+                    if (!SamePivot(p.Value.X, ob.X) || !SamePivot(p.Value.Y, ob.Y)) { fixedPoint = false; break; }
+                }
+            }
             WireTidyPlan Plan(bool enabled) => WireTidyPlan.Create(enabled ? snapshot : new FormatAllSnapshot(),
-                solved.Select(s => (s.Target.Id, s.Result)).ToArray(), physicalMembers, boxes, obstacles, aliases, nodeIds, alignmentBoxes);
+                solvedPairs, physicalMembers, boxes, obstacles, aliases, nodeIds, alignmentBoxes);
             var wirePlan = Plan(!fixedPoint);
             var tidy = GroupTidy.Solve(wirePlan.Boxes, wirePlan.Obstacles, snapshot.Options, wirePlan, wirePlan.AlignmentBoxes);
             if (!tidy.Success && wirePlan.HasBounds)
@@ -177,8 +337,13 @@ namespace HopperFormat.Layout
             var tops = new SortedDictionary<Guid, Vec2>();
             var groupBoxes = new SortedDictionary<Guid, Box>();
             var moves = new SortedDictionary<Guid, Move>();
-            foreach (var item in solved)
+            int dissolved = 0;
+            bool anyUnstable = tidy.Unstable;
+            for (int si = 0; si < solved.Count; si++)
             {
+                var item = solved[si];
+                dissolved += item.Result.DissolvedCount;
+                anyUnstable |= item.Result.Unstable;
                 var before = wirePlan.Boxes[item.Target.Id]; var after = tidy.GroupBoxes[item.Target.Id];
                 double dx = after.X - before.X, dy = after.Y - before.Y;
                 var physical = physicalMembers[item.Target.Id];
@@ -198,56 +363,84 @@ namespace HopperFormat.Layout
                     groupBoxes.Add(pair.Key, Translate(pair.Value, dx, dy));
             }
             int satellitesMoved = 0;
-            foreach (var satellite in wirePlan.Satellites.OrderBy(s => s.Member.Id))
+            if (wirePlan.Satellites.Count > 0)
             {
-                var before = wirePlan.Boxes[satellite.Owner]; var after = tidy.GroupBoxes[satellite.Owner];
-                var top = new Vec2(satellite.Bounds.X + after.X - before.X, satellite.Bounds.Y + after.Y - before.Y);
-                tops.Add(satellite.Member.Id, top);
-                var old = satellite.Member.Bounds; var offset = satellite.Member.PivotOffset;
-                if (!SamePivot(top.X + offset.X, old.X + offset.X) || !SamePivot(top.Y + offset.Y, old.Y + offset.Y))
+                var sortedSat = new List<WireTidyPlan.Satellite>(wirePlan.Satellites);
+                sortedSat.Sort((a, b) => a.Member.Id.CompareTo(b.Member.Id));
+                for (int i = 0; i < sortedSat.Count; i++)
                 {
-                    moves.Add(satellite.Member.Id, new Move { Id = satellite.Member.Id, Pivot = new Vec2(top.X + offset.X, top.Y + offset.Y) });
-                    satellitesMoved++;
-                }
-            }
-            if (wirePlan.Satellites.Count > 0) Notice("Satellites: " + satellitesMoved + " loose objects moved");
-            foreach (var alias in snapshot.Targets.Where(t => aliases.ContainsKey(t.Id)).OrderBy(t => t.Id))
-            {
-                var node = physicalMembers[alias.Id][nodeIds[alias.Id][0]];
-                if (!tops.TryGetValue(node.Id, out var top))
-                { skipped++; Notice(Skipped(alias, "its node belongs to a fixed group") + " (fixed)"); continue; }
-                if (alias.SkipReason == null) formatted++;
-                else { skipped++; Notice(Skipped(alias, alias.SkipReason) + " (moves rigidly with its node)"); }
-                double dx = LayoutSolver.Round(top.X - node.Bounds.X), dy = LayoutSolver.Round(top.Y - node.Bounds.Y);
-                foreach (var pair in originalBoxes[alias.Id]) groupBoxes[pair.Key] = Translate(pair.Value, dx, dy);
-                foreach (var member in physicalMembers[alias.Id].Values)
-                {
-                    if (tops.ContainsKey(member.Id))
+                    var satellite = sortedSat[i];
+                    var before = wirePlan.Boxes[satellite.Owner]; var after = tidy.GroupBoxes[satellite.Owner];
+                    var top = new Vec2(satellite.Bounds.X + after.X - before.X, satellite.Bounds.Y + after.Y - before.Y);
+                    tops.Add(satellite.Member.Id, top);
+                    var old = satellite.Member.Bounds; var offset = satellite.Member.PivotOffset;
+                    if (!SamePivot(top.X + offset.X, old.X + offset.X) || !SamePivot(top.Y + offset.Y, old.Y + offset.Y))
                     {
-                        if (member.Id != node.Id) log.Add("Shared member '" + member.Label + "': later owner ignored in " + alias.Label);
-                        continue;
+                        moves.Add(satellite.Member.Id, new Move { Id = satellite.Member.Id, Pivot = new Vec2(top.X + offset.X, top.Y + offset.Y) });
+                        satellitesMoved++;
                     }
-                    var moved = new Vec2(member.Bounds.X + dx, member.Bounds.Y + dy);
-                    tops.Add(member.Id, moved);
-                    if (!SamePivot(moved.X + member.PivotOffset.X, member.Bounds.X + member.PivotOffset.X)
-                        || !SamePivot(moved.Y + member.PivotOffset.Y, member.Bounds.Y + member.PivotOffset.Y)) moves.Add(member.Id, new Move { Id = member.Id,
-                        Pivot = new Vec2(moved.X + member.PivotOffset.X, moved.Y + member.PivotOffset.Y) });
+                }
+                Notice("Satellites: " + satellitesMoved + " loose objects moved");
+            }
+            if (aliases.Count > 0)
+            {
+                for (int ti = 0; ti < sortedTargets.Length; ti++)
+                {
+                    var alias = sortedTargets[ti];
+                    if (!aliases.ContainsKey(alias.Id)) continue;
+                    var node = physicalMembers[alias.Id][nodeIds[alias.Id][0]];
+                    if (!tops.TryGetValue(node.Id, out var top))
+                    { skipped++; Notice(Skipped(alias, "its node belongs to a fixed group") + " (fixed)"); continue; }
+                    if (alias.SkipReason == null) formatted++;
+                    else { skipped++; Notice(Skipped(alias, alias.SkipReason) + " (moves rigidly with its node)"); }
+                    double dx = LayoutSolver.Round(top.X - node.Bounds.X), dy = LayoutSolver.Round(top.Y - node.Bounds.Y);
+                    foreach (var pair in GetOriginalBoxes(alias)) groupBoxes[pair.Key] = Translate(pair.Value, dx, dy);
+                    foreach (var member in physicalMembers[alias.Id].Values)
+                    {
+                        if (tops.ContainsKey(member.Id))
+                        {
+                            if (member.Id != node.Id) log.Add("Shared member '" + member.Label + "': later owner ignored in " + alias.Label);
+                            continue;
+                        }
+                        var moved = new Vec2(member.Bounds.X + dx, member.Bounds.Y + dy);
+                        tops.Add(member.Id, moved);
+                        if (!SamePivot(moved.X + member.PivotOffset.X, member.Bounds.X + member.PivotOffset.X)
+                            || !SamePivot(moved.Y + member.PivotOffset.Y, member.Bounds.Y + member.PivotOffset.Y)) moves.Add(member.Id, new Move { Id = member.Id,
+                            Pivot = new Vec2(moved.X + member.PivotOffset.X, moved.Y + member.PivotOffset.Y) });
+                    }
                 }
             }
-            int dissolved = solved.Sum(s => s.Result.DissolvedCount);
             Notice("Format all: " + formatted + " formatted, " + skipped + " skipped, " + dissolved + " dissolved");
+            var moveArr = new Move[moves.Count];
+            moves.Values.CopyTo(moveArr, 0);
             return new FormatAllResult { Formatted = formatted, Skipped = skipped, Layout = new Result {
-                Success = true, Tops = tops, GroupBoxes = groupBoxes, Moves = moves.Values.ToArray(),
-                Rounds = tidy.Rounds, Unstable = tidy.Unstable || solved.Any(s => s.Result.Unstable), Log = log.ToArray(),
+                Success = true, Tops = tops, GroupBoxes = groupBoxes, Moves = moveArr,
+                Rounds = tidy.Rounds, Unstable = anyUnstable, Log = log.ToArray(),
                 Notices = notices.ToArray(), DissolvedCount = dissolved } };
+
+            Dictionary<Guid, Box> GetOriginalBoxes(FormatAllTarget target)
+            {
+                if (!originalBoxes.TryGetValue(target.Id, out var ob))
+                    originalBoxes[target.Id] = ob = OriginalBoxes(target);
+                return ob;
+            }
 
             Box Footprint(FormatAllTarget target, IReadOnlyDictionary<Guid, Box> rawBoxes)
             {
                 var b = rawBoxes.TryGetValue(target.Id, out var root) ? root : target.Bounds;
+                var tGroups = targetGroups[target.Id];
                 foreach (var pair in rawBoxes)
-                    if (Measurable(pair.Value)) b = GroupFootprint.Union(b,
-                        GroupFootprint.IncludeTag(pair.Value, snapshot.GroupTags.TryGetValue(pair.Key, out var tag) ? tag :
-                            targetGroups[target.Id].FirstOrDefault(g => g.Id == pair.Key)?.TagSize ?? default));
+                {
+                    if (!Measurable(pair.Value)) continue;
+                    Vec2 tag;
+                    if (!snapshot.GroupTags.TryGetValue(pair.Key, out tag))
+                    {
+                        tag = default;
+                        for (int i = 0; i < tGroups.Length; i++)
+                            if (tGroups[i].Id == pair.Key) { tag = tGroups[i].TagSize; break; }
+                    }
+                    b = GroupFootprint.Union(b, GroupFootprint.IncludeTag(pair.Value, tag));
+                }
                 return b;
             }
         }
@@ -260,27 +453,68 @@ namespace HopperFormat.Layout
             return "Skipped " + target.Label + ": " + reason;
         }
 
-        private static IEnumerable<NonNodeMember> PhysicalMembers(FormatAllTarget target)
+        private static Dictionary<Guid, NonNodeMember> PhysicalMembers(FormatAllTarget target, HierarchyGroup[] groups)
         {
-            var groups = target.Hierarchy == null ? Array.Empty<HierarchyGroup>() : target.Hierarchy.Groups.SelectMany(Groups);
-            return target.RigidMembers.Concat(groups.SelectMany(g => g.NonNodes.Concat(g.Nodes.Select(n => new NonNodeMember {
-                Id = n.Id, Label = n.Label, Bounds = new Box(n.CurrentTop.X, n.CurrentTop.Y, n.Width, n.Height), PivotOffset = n.PivotOffset }))))
-                .GroupBy(n => n.Id).Select(g => g.First());
+            var result = new Dictionary<Guid, NonNodeMember>(target.RigidMembers.Count);
+            for (int i = 0; i < target.RigidMembers.Count; i++)
+            {
+                var m = target.RigidMembers[i];
+                result.TryAdd(m.Id, m);
+            }
+            for (int gi = 0; gi < groups.Length; gi++)
+            {
+                var g = groups[gi];
+                for (int i = 0; i < g.NonNodes.Count; i++)
+                {
+                    var nn = g.NonNodes[i];
+                    result.TryAdd(nn.Id, nn);
+                }
+                for (int i = 0; i < g.Nodes.Count; i++)
+                {
+                    var n = g.Nodes[i];
+                    if (!result.ContainsKey(n.Id))
+                        result.Add(n.Id, new NonNodeMember { Id = n.Id, Label = n.Label,
+                            Bounds = new Box(n.CurrentTop.X, n.CurrentTop.Y, n.Width, n.Height), PivotOffset = n.PivotOffset });
+                }
+            }
+            return result;
         }
         private static Dictionary<Guid, Box> OriginalBoxes(FormatAllTarget target)
         {
-            var boxes = target.RigidGroupBoxes.ToDictionary(p => p.Key, p => p.Value);
+            var boxes = new Dictionary<Guid, Box>(target.RigidGroupBoxes);
             if (target.Hierarchy != null)
             {
-                Box Pad(Box b, Padding p) => new Box(b.X - p.Left, b.Y - p.Top, b.Width + p.Left + p.Right, b.Height + p.Top + p.Bottom);
+                var contentCache = new Dictionary<Guid, Box?>();
+                static Box Pad(Box b, Padding p) => new Box(b.X - p.Left, b.Y - p.Top, b.Width + p.Left + p.Right, b.Height + p.Top + p.Bottom);
                 Box? Content(HierarchyGroup g)
                 {
-                    var content = g.Nodes.Select(n => new Box(n.CurrentTop.X, n.CurrentTop.Y, n.Width, n.Height))
-                        .Concat(g.NonNodes.Select(n => n.Bounds)).Concat(g.Children.Select(AsMember).Where(b => b.HasValue).Select(b => b.Value))
-                        .Where(b => b.Width > 0 && b.Height > 0).ToArray();
-                    if (content.Length == 0) return null;
-                    double x = content.Min(b => b.X), y = content.Min(b => b.Y);
-                    return new Box(x, y, content.Max(b => b.Right) - x, content.Max(b => b.Bottom) - y);
+                    if (contentCache.TryGetValue(g.Id, out var cached)) return cached;
+                    bool any = false;
+                    double x = double.PositiveInfinity, y = double.PositiveInfinity;
+                    double r = double.NegativeInfinity, bot = double.NegativeInfinity;
+                    void Include(Box b)
+                    {
+                        if (b.Width <= 0 || b.Height <= 0) return;
+                        any = true;
+                        if (b.X < x) x = b.X;
+                        if (b.Y < y) y = b.Y;
+                        if (b.Right > r) r = b.Right;
+                        if (b.Bottom > bot) bot = b.Bottom;
+                    }
+                    for (int i = 0; i < g.Nodes.Count; i++)
+                    {
+                        var n = g.Nodes[i];
+                        Include(new Box(n.CurrentTop.X, n.CurrentTop.Y, n.Width, n.Height));
+                    }
+                    for (int i = 0; i < g.NonNodes.Count; i++) Include(g.NonNodes[i].Bounds);
+                    for (int i = 0; i < g.Children.Count; i++)
+                    {
+                        var cb = AsMember(g.Children[i]);
+                        if (cb.HasValue) Include(cb.Value);
+                    }
+                    Box? res = any ? new Box(x, y, r - x, bot - y) : (Box?)null;
+                    contentCache[g.Id] = res;
+                    return res;
                 }
                 // A parent sees a blob child as its content grown by MemberPadding, not as its own box.
                 Box? AsMember(HierarchyGroup g)
@@ -297,29 +531,21 @@ namespace HopperFormat.Layout
                     if (!boxes.ContainsKey(g.Id)) boxes.Add(g.Id, Pad(content.Value, g.Padding));
                     return boxes[g.Id];
                 }
-                foreach (var root in target.Hierarchy.Groups) Measure(root);
+                for (int i = 0; i < target.Hierarchy.Groups.Count; i++) Measure(target.Hierarchy.Groups[i]);
             }
             if (target.Bounds.Width > 0 && target.Bounds.Height > 0) boxes[target.Id] = target.Bounds;
             return boxes;
         }
-        private static IEnumerable<HierarchyGroup> Groups(HierarchyGroup g) => Groups(g, new HashSet<Guid>());
-        private static IEnumerable<HierarchyGroup> Groups(HierarchyGroup g, HashSet<Guid> seen)
+        private static void CollectGroups(HierarchyGroup g, HashSet<Guid> seen, List<HierarchyGroup> output)
         {
             if (g == null || !seen.Add(g.Id)) throw new InvalidOperationException("Invalid or cyclic hierarchy group.");
-            yield return g;
-            foreach (var child in g.Children.SelectMany(c => Groups(c, seen))) yield return child;
+            output.Add(g);
+            for (int i = 0; i < g.Children.Count; i++) CollectGroups(g.Children[i], seen, output);
         }
         internal static bool Measurable(Box b) => Graph.Finite(b.X) && Graph.Finite(b.Y) && Graph.Finite(b.Width) && Graph.Finite(b.Height)
             && Graph.Finite(b.Right) && Graph.Finite(b.Bottom) && b.Width > 0 && b.Height > 0;
         private static bool SamePivot(double a, double b) => Math.Abs(a - b) <= FloatTolerance(b);
         private static double FloatTolerance(double value) => Math.Max(1e-7, 2 * Math.Abs((double)MathF.BitIncrement((float)value) - (float)value));
-        private static IEnumerable<Guid> ObjectIds(HierarchyGroup g, HashSet<Guid> seen)
-        {
-            if (g == null || !seen.Add(g.Id)) yield break;
-            yield return g.Id;
-            foreach (var id in g.Nodes.Select(n => n.Id).Concat(g.NonNodes.Select(n => n.Id))) yield return id;
-            foreach (var id in g.Children.SelectMany(c => ObjectIds(c, seen))) yield return id;
-        }
         internal static Box Translate(Box b, double dx, double dy) => new Box(b.X + dx, b.Y + dy, b.Width, b.Height);
     }
 
@@ -341,31 +567,59 @@ namespace HopperFormat.Layout
             double gx = options.GroupGapX, gy = options.GroupGapY;
             if (!Graph.Finite(gx) || !Graph.Finite(gy) || gx < 0 || gy < 0)
                 return new Result { Diagnostic = "Group gaps must be finite and non-negative." };
-            if (targets.Values.Concat(obstacles).Any(b => !FormatAllSolver.Measurable(b)))
-                return new Result { Diagnostic = "Group and obstacle bounds must be finite and measurable." };
+            foreach (var b in targets.Values)
+                if (!FormatAllSolver.Measurable(b))
+                    return new Result { Diagnostic = "Group and obstacle bounds must be finite and measurable." };
+            for (int i = 0; i < obstacles.Count; i++)
+                if (!FormatAllSolver.Measurable(obstacles[i]))
+                    return new Result { Diagnostic = "Group and obstacle bounds must be finite and measurable." };
+
+            int count = targets.Count;
             // Pre-tag boxes (raw groups unioned with satellites) define rows,
             // columns and snap references. Tags participate only in clearance.
             var originals = alignmentBoxes ?? targets;
-            var reserve = targets.ToDictionary(p => p.Key, p => GroupFootprint.Margins(originals[p.Key], p.Value));
+            var reserve = new Dictionary<Guid, Padding>(count);
+            var boxes = new Dictionary<Guid, Box>(count);
+            var translations = new Dictionary<Guid, Vec2>(count);
+            var keys = new Guid[count];
+            int ki = 0;
+            foreach (var p in targets)
+            {
+                var orig = originals[p.Key];
+                reserve.Add(p.Key, GroupFootprint.Margins(orig, p.Value));
+                boxes.Add(p.Key, orig);
+                // All coordinates are reconstructed from the starting box and an integer
+                // translation, including across passes. Fractional padding stays rigid.
+                translations.Add(p.Key, new Vec2(0, 0));
+                keys[ki++] = p.Key;
+            }
             Box Footprint(Guid id, Box box) => GroupFootprint.Expand(box, reserve[id]);
-            var boxes = originals.ToDictionary(p => p.Key, p => p.Value);
-            // All coordinates are reconstructed from the starting box and an integer
-            // translation, including across passes. Fractional padding stays rigid.
-            var translations = targets.ToDictionary(p => p.Key, _ => new Vec2(0, 0));
             double SnapX(Guid id, double x) => originals[id].X + LayoutSolver.Round(x - originals[id].X);
             double SnapY(Guid id, double y) => originals[id].Y + LayoutSolver.Round(y - originals[id].Y);
             double GapX(Guid id, double x) => originals[id].X + Math.Ceiling(x - originals[id].X - Epsilon);
             double GapY(Guid id, double y) => originals[id].Y + Math.Ceiling(y - originals[id].Y - Epsilon);
             bool changed = false;
             int rounds = 0;
+            bool constrained = wires != null && wires.HasBounds;
+            var orderY = new Guid[count];
+            var orderX = new Guid[count];
             for (; rounds < 5;)
             {
                 rounds++;
-                var rows = new List<Row>();
-                foreach (var id in boxes.Keys.OrderBy(id => boxes[id].Y).ThenBy(id => boxes[id].X).ThenBy(id => id))
+                Array.Copy(keys, orderY, count);
+                Array.Sort(orderY, (a, b) =>
                 {
+                    var ba = boxes[a]; var bb = boxes[b];
+                    int c = ba.Y.CompareTo(bb.Y);
+                    if (c == 0) c = ba.X.CompareTo(bb.X);
+                    return c != 0 ? c : a.CompareTo(b);
+                });
+                var rows = new List<Row>();
+                for (int i = 0; i < count; i++)
+                {
+                    var id = orderY[i];
                     var b = boxes[id];
-                    var row = rows.LastOrDefault();
+                    var row = rows.Count > 0 ? rows[rows.Count - 1] : null;
                     if (row == null || Math.Abs(b.Y - row.Top) > Math.Min(gy, .25 * Math.Min(b.Height, row.FirstHeight)) + Epsilon)
                     {
                         row = new Row { Top = b.Y, FirstHeight = b.Height };
@@ -373,107 +627,205 @@ namespace HopperFormat.Layout
                     }
                     row.Members.Add(id);
                 }
-                var lefts = new Dictionary<Guid, double>();
-                var columns = new List<List<Guid>>();
-                foreach (var id in boxes.Keys.OrderBy(id => boxes[id].X).ThenBy(id => id))
+
+                var lefts = new Dictionary<Guid, double>(count);
+                if (!constrained)
                 {
-                    var column = columns.LastOrDefault();
-                    if (column == null || boxes[id].X - boxes[column[0]].X > gx / 2 + Epsilon)
+                    Array.Copy(keys, orderX, count);
+                    Array.Sort(orderX, (a, b) =>
                     {
-                        column = new List<Guid>(); columns.Add(column);
+                        int c = boxes[a].X.CompareTo(boxes[b].X);
+                        return c != 0 ? c : a.CompareTo(b);
+                    });
+                    var columns = new List<List<Guid>>();
+                    for (int i = 0; i < count; i++)
+                    {
+                        var id = orderX[i];
+                        var column = columns.Count > 0 ? columns[columns.Count - 1] : null;
+                        if (column == null || boxes[id].X - boxes[column[0]].X > gx / 2 + Epsilon)
+                        {
+                            column = new List<Guid>(); columns.Add(column);
+                        }
+                        column.Add(id);
                     }
-                    column.Add(id);
+                    for (int ci = 0; ci < columns.Count; ci++)
+                    {
+                        var column = columns[ci];
+                        double left = boxes[column[0]].X;
+                        // The smallest-Guid representative prevents snap/even/push
+                        // interactions from changing the snap reference between passes.
+                        Guid minId = column[0];
+                        double maxX = left;
+                        for (int i = 1; i < column.Count; i++)
+                        {
+                            var id = column[i];
+                            if (id.CompareTo(minId) < 0) minId = id;
+                            double x = boxes[id].X;
+                            if (x > maxX) maxX = x;
+                        }
+                        double anchor = boxes[minId].X;
+                        bool aligned = maxX - left < 1 - Epsilon;
+                        for (int i = 0; i < column.Count; i++)
+                        {
+                            var id = column[i];
+                            lefts[id] = aligned ? boxes[id].X : SnapX(id, anchor);
+                        }
+                    }
                 }
-                foreach (var column in columns)
-                {
-                    double left = boxes[column[0]].X;
-                    // The smallest-Guid representative prevents snap/even/push
-                    // interactions from changing the snap reference between passes.
-                    double anchor = boxes[column.OrderBy(id => id).First()].X;
-                    bool aligned = column.Max(id => boxes[id].X) - left < 1 - Epsilon;
-                    foreach (var id in column) lefts[id] = aligned ? boxes[id].X : SnapX(id, anchor);
-                }
-                bool constrained = wires != null && wires.HasBounds;
-                if (constrained)
+                else
                 {
                     // Wire positions are relational, including between rows. Solve
                     // them together with same-row clearance in the horizontal step.
                     // Current positions enter only through the movement objective;
                     // snapping/evening must not continually pull against a bound.
+                    var currentFootprints = new Dictionary<Guid, Box>(count);
+                    foreach (var p in boxes) currentFootprints.Add(p.Key, Footprint(p.Key, p.Value));
                     Dictionary<Guid, double> Horizontal(bool clearance)
                     {
-                        var wireBounds = wires.Bounds(boxes.ToDictionary(p => p.Key, p => Footprint(p.Key, p.Value)), clearance).ToArray();
-                        var preferred = HorizontalConstraints.Solve(boxes.Keys, wireBounds);
+                        var wireBounds = wires.Bounds(currentFootprints, clearance);
+                        var preferred = HorizontalConstraints.Solve(keys, wireBounds);
                         if (preferred == null) return null;
-                        var bounds = wireBounds.ToList();
-                        foreach (var row in rows)
+                        var bounds = new List<HorizontalConstraints.Bound>(wireBounds.Length + count);
+                        bounds.AddRange(wireBounds);
+                        for (int ri = 0; ri < rows.Count; ri++)
                         {
-                            var members = row.Members.OrderBy(id => boxes[id].X + preferred[id]).ThenBy(id => id).ToArray();
-                            for (int i = 1; i < members.Length; i++) bounds.Add(new HorizontalConstraints.Bound(members[i - 1], members[i],
-                                Footprint(members[i - 1], boxes[members[i - 1]]).Right + gx - Footprint(members[i], boxes[members[i]]).X));
+                            var rMembers = rows[ri].Members;
+                            if (rMembers.Count <= 1) continue;
+                            var members = rMembers.ToArray();
+                            Array.Sort(members, (a, b) =>
+                            {
+                                int c = (boxes[a].X + preferred[a]).CompareTo(boxes[b].X + preferred[b]);
+                                return c != 0 ? c : a.CompareTo(b);
+                            });
+                            for (int i = 1; i < members.Length; i++)
+                                bounds.Add(new HorizontalConstraints.Bound(members[i - 1], members[i],
+                                    currentFootprints[members[i - 1]].Right + gx - currentFootprints[members[i]].X));
                         }
-                        return HorizontalConstraints.Solve(boxes.Keys, bounds);
+                        return HorizontalConstraints.Solve(keys, bounds);
                     }
                     var shifts = Horizontal(true) ?? Horizontal(false);
                     if (shifts == null) return new Result { Diagnostic = "Wire-aware tidy has no rigid horizontal placement." };
-                    foreach (var id in boxes.Keys) lefts[id] = boxes[id].X + shifts[id];
-                }
-                var placed = obstacles.ToList();
-                var next = new Dictionary<Guid, Box>();
-                foreach (var row in rows)
-                {
-                    bool aligned = row.Members.Max(id => boxes[id].Y) - row.Top < 1 - Epsilon;
-                    double rowAnchor = boxes[row.Members.OrderBy(id => id).First()].Y;
-                    double top = row.Members.Max(id => {
-                        var b = Footprint(id, boxes[id]); double x = lefts[id] - reserve[id].Left;
-                        var above = placed.Where(p => Overlap(p.X, p.Right, x, x + b.Width) && p.Y < row.Top - reserve[id].Top - Epsilon).ToArray();
-                        if (above.Length == 0) return row.Top;
-                        double a = above.Max(p => p.Bottom);
-                        return row.Top - reserve[id].Top - a < 2 * gy - Epsilon ? a + gy + reserve[id].Top : row.Top;
-                    });
-                    var sameRow = new List<Box>();
-                    var rowBoxes = new Dictionary<Guid, Box>();
-                    foreach (var id in row.Members.OrderBy(id => lefts[id]).ThenBy(id => id))
+                    for (int i = 0; i < count; i++)
                     {
+                        var id = keys[i];
+                        lefts[id] = boxes[id].X + shifts[id];
+                    }
+                }
+
+                var placed = new List<Box>(obstacles.Count + count);
+                placed.AddRange(obstacles);
+                var next = new Dictionary<Guid, Box>(count);
+                for (int ri = 0; ri < rows.Count; ri++)
+                {
+                    var row = rows[ri];
+                    var rMembers = row.Members;
+                    double maxY = double.NegativeInfinity;
+                    Guid minId = rMembers[0];
+                    double top = double.NegativeInfinity;
+                    for (int i = 0; i < rMembers.Count; i++)
+                    {
+                        var id = rMembers[i];
+                        var bx = boxes[id];
+                        if (bx.Y > maxY) maxY = bx.Y;
+                        if (id.CompareTo(minId) < 0) minId = id;
+                        var res = reserve[id];
+                        var fp = Footprint(id, bx);
+                        double x = lefts[id] - res.Left;
+                        double xRight = x + fp.Width;
+                        double rowTopBound = row.Top - res.Top - Epsilon;
+                        double maxAboveBottom = double.NegativeInfinity;
+                        for (int pi = 0; pi < placed.Count; pi++)
+                        {
+                            var p = placed[pi];
+                            if (p.Y < rowTopBound && Overlap(p.X, p.Right, x, xRight) && p.Bottom > maxAboveBottom)
+                                maxAboveBottom = p.Bottom;
+                        }
+                        double candTop = maxAboveBottom == double.NegativeInfinity ? row.Top
+                            : (row.Top - res.Top - maxAboveBottom < 2 * gy - Epsilon ? maxAboveBottom + gy + res.Top : row.Top);
+                        if (candTop > top) top = candTop;
+                    }
+                    bool aligned = maxY - row.Top < 1 - Epsilon;
+                    double rowAnchor = boxes[minId].Y;
+
+                    var sortedMembers = rMembers.Count == 1 ? new[] { rMembers[0] } : rMembers.ToArray();
+                    if (sortedMembers.Length > 1)
+                        Array.Sort(sortedMembers, (a, b) =>
+                        {
+                            int c = lefts[a].CompareTo(lefts[b]);
+                            return c != 0 ? c : a.CompareTo(b);
+                        });
+                    var rowBoxes = new Box[sortedMembers.Length];
+                    var rowFootprints = new Box[sortedMembers.Length];
+                    double maxSameRowRight = double.NegativeInfinity;
+                    for (int i = 0; i < sortedMembers.Length; i++)
+                    {
+                        var id = sortedMembers[i];
                         var b = boxes[id]; double x = lefts[id];
                         double y = Math.Abs(top - row.Top) > Epsilon ? GapY(id, top)
                             : aligned ? b.Y : SnapY(id, rowAnchor);
                         // Only earlier neighbours in this snapped row may push right.
-                        if (!constrained && sameRow.Count > 0)
+                        if (!constrained && i > 0)
                         {
-                            double right = sameRow.Max(p => p.Right);
-                            if (x - reserve[id].Left - right < 2 * gx - Epsilon) x = GapX(id, right + gx + reserve[id].Left);
+                            double leftRes = reserve[id].Left;
+                            if (x - leftRes - maxSameRowRight < 2 * gx - Epsilon) x = GapX(id, maxSameRowRight + gx + leftRes);
                         }
-                        var result = new Box(x, y, b.Width, b.Height);
-                        rowBoxes.Add(id, result); sameRow.Add(Footprint(id, result));
+                        var resultBox = new Box(x, y, b.Width, b.Height);
+                        var fp = Footprint(id, resultBox);
+                        rowBoxes[i] = resultBox;
+                        rowFootprints[i] = fp;
+                        if (fp.Right > maxSameRowRight) maxSameRowRight = fp.Right;
                     }
                     // Fixed objects and already placed rows can only move this
                     // entire row downward, including obstacles below its old top.
                     while (true)
                     {
                         double push = 0;
-                        foreach (var pair in rowBoxes)
+                        for (int i = 0; i < sortedMembers.Length; i++)
                         {
-                            var b = Footprint(pair.Key, pair.Value);
-                            foreach (var p in placed)
-                                if (Overlap(p.Y, p.Bottom, b.Y - gy, b.Bottom + gy) &&
-                                    Overlap(p.X, p.Right, b.X - gx, b.Right + gx))
-                                    push = Math.Max(push, Math.Ceiling(p.Bottom + gy - b.Y - Epsilon));
+                            var b = rowFootprints[i];
+                            double byMin = b.Y - gy, byMax = b.Bottom + gy;
+                            double bxMin = b.X - gx, bxMax = b.Right + gx;
+                            for (int pi = 0; pi < placed.Count; pi++)
+                            {
+                                var p = placed[pi];
+                                if (Overlap(p.Y, p.Bottom, byMin, byMax) && Overlap(p.X, p.Right, bxMin, bxMax))
+                                {
+                                    double cand = Math.Ceiling(p.Bottom + gy - b.Y - Epsilon);
+                                    if (cand > push) push = cand;
+                                }
+                            }
                         }
                         if (push <= 0) break;
-                        foreach (var id in row.Members) rowBoxes[id] = FormatAllSolver.Translate(rowBoxes[id], 0, push);
+                        for (int i = 0; i < sortedMembers.Length; i++)
+                        {
+                            rowBoxes[i] = FormatAllSolver.Translate(rowBoxes[i], 0, push);
+                            rowFootprints[i] = FormatAllSolver.Translate(rowFootprints[i], 0, push);
+                        }
                     }
-                    foreach (var pair in rowBoxes) { next.Add(pair.Key, pair.Value); placed.Add(Footprint(pair.Key, pair.Value)); }
+                    for (int i = 0; i < sortedMembers.Length; i++)
+                    {
+                        next.Add(sortedMembers[i], rowBoxes[i]);
+                        placed.Add(rowFootprints[i]);
+                    }
                 }
-                var nextTranslations = next.ToDictionary(p => p.Key, p => new Vec2(
-                    LayoutSolver.Round(p.Value.X - originals[p.Key].X), LayoutSolver.Round(p.Value.Y - originals[p.Key].Y)));
-                changed = translations.Any(p => nextTranslations[p.Key].X != p.Value.X || nextTranslations[p.Key].Y != p.Value.Y);
-                translations = nextTranslations;
+                changed = false;
+                for (int i = 0; i < count; i++)
+                {
+                    var id = keys[i];
+                    var nBox = next[id];
+                    var orig = originals[id];
+                    var nt = new Vec2(LayoutSolver.Round(nBox.X - orig.X), LayoutSolver.Round(nBox.Y - orig.Y));
+                    var oldT = translations[id];
+                    if (nt.X != oldT.X || nt.Y != oldT.Y) changed = true;
+                    translations[id] = nt;
+                }
                 boxes = next;
                 if (!changed) break;
             }
             var notices = changed ? new[] { "Unstable: format-all tidy did not settle within five passes; kept the last result." } : Array.Empty<string>();
-            return new Result { Success = true, GroupBoxes = new SortedDictionary<Guid, Box>(boxes.ToDictionary(p => p.Key, p => Footprint(p.Key, p.Value))), Rounds = rounds,
+            var finalBoxes = new SortedDictionary<Guid, Box>();
+            foreach (var p in boxes) finalBoxes.Add(p.Key, Footprint(p.Key, p.Value));
+            return new Result { Success = true, GroupBoxes = finalBoxes, Rounds = rounds,
                 Unstable = changed, Log = notices, Notices = notices };
         }
 

@@ -171,6 +171,13 @@ moves) rather than coordinate goldens. The shortcut project also checks apply
 rollback and the FF session using small Grasshopper stand-ins; these checks
 complement the build against the real Grasshopper SDK.
 
+Run the eight seeded solver benchmarks separately with
+`dotnet run -c Release --project tests/HopperFormat.SolverTests -- --benchmark`.
+Each CSV row reports the median elapsed time and process-wide allocated bytes
+over five runs after warm-up, plus a SHA-256 hash of the warm-up results.
+Input generation and hashing are outside the timer. For comparisons, use the
+same test sources, runtime and tiered compilation settings for both builds.
+
 To build every project through the solution:
 
 ```powershell

@@ -116,6 +116,7 @@ namespace HopperFormat.Layout
         public IReadOnlyDictionary<Guid, Box> GroupBoxes { get; set; } = new Dictionary<Guid, Box>();
         // Hierarchy layout envelopes, separate from the predicted raw GH boxes.
         internal IReadOnlyDictionary<Guid, Box> GroupFootprints { get; set; } = new Dictionary<Guid, Box>();
+        internal int IslandCount { get; set; }
         public int Rounds { get; set; }
         public IReadOnlyList<Move> Moves { get; set; } = Array.Empty<Move>();
         public IReadOnlyList<string> Log { get; set; } = Array.Empty<string>();
