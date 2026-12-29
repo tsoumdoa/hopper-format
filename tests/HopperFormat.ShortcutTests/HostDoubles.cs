@@ -124,7 +124,9 @@ namespace Grasshopper.Kernel
 
     internal sealed class GH_Document
     {
-        internal GH_ProcessStep SolutionState = GH_ProcessStep.PostProcess;
+        internal bool FailSolutionState;
+        internal GH_ProcessStep SolutionState => FailSolutionState
+            ? throw new InvalidOperationException("injected solution state failure") : GH_ProcessStep.PostProcess;
         internal bool FailSelection;
         internal readonly List<IGH_DocumentObject> Objects = new List<IGH_DocumentObject>();
         internal readonly List<IGH_DocumentObject> Selection = new List<IGH_DocumentObject>();

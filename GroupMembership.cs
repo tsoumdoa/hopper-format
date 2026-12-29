@@ -162,6 +162,35 @@ namespace HopperFormat
                 var locked = LockedDiagnostic(ids);
                 return locked == null ? default : new Check(FailureKind.Locked, locked);
             }
+
+            // A root and all labels on its nodes move together. A conflict in
+            // either direction fixes the entire set, including sibling labels.
+            internal Dictionary<Guid, Check> FormatAllChecks()
+            {
+                var checks = new Dictionary<Guid, Check>(Roots.Length);
+                var blocked = new Queue<GH_Group>();
+                foreach (var root in Roots)
+                {
+                    var check = FormatAllDiagnostic(root);
+                    checks.Add(root.InstanceGuid, check);
+                    if (check.Kind != FailureKind.None) blocked.Enqueue(root);
+                }
+                var visited = new HashSet<Guid>();
+                while (blocked.TryDequeue(out var root))
+                {
+                    foreach (var id in Descendants(root))
+                    {
+                        if (!visited.Add(id) || !Objects.TryGetValue(id, out var obj) || !SelectionSnapshot.IsNode(obj)) continue;
+                        foreach (var owner in AncestorIds(id))
+                        {
+                            if (!checks.TryGetValue(owner, out var check) || check.Kind != FailureKind.None) continue;
+                            checks[owner] = checks[root.InstanceGuid];
+                            blocked.Enqueue(Groups[owner]);
+                        }
+                    }
+                }
+                return checks;
+            }
         }
 
         internal static GH_Group[] TopLevelGroups(GH_Document document)

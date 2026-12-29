@@ -25,9 +25,8 @@ namespace HopperFormat
         {
             var membership = new GroupMembership.Index(document);
             int count = 0;
-            foreach (var root in membership.Roots)
+            foreach (var check in membership.FormatAllChecks().Values)
             {
-                var check = membership.FormatAllDiagnostic(root);
                 diagnostics?.CheckGroup(check.Kind, check.Shared);
                 if (check.Kind == FailureKind.None) count++;
             }
@@ -43,6 +42,7 @@ namespace HopperFormat
             capture.Membership = membership;
             var cache = new SelectionSnapshot.CaptureCache();
             var roots = membership.Roots;
+            var checks = membership.FormatAllChecks();
             var grouped = new HashSet<Guid>();
             foreach (var ids in membership.Members.Values)
                 for (int i = 0; i < ids.Length; i++) grouped.Add(ids[i]);
@@ -56,7 +56,7 @@ namespace HopperFormat
             }
             foreach (var root in roots)
             {
-                var check = membership.FormatAllDiagnostic(root);
+                var check = checks[root.InstanceGuid];
                 diagnostics?.CheckGroup(check.Kind, check.Shared);
                 var reason = check.Message;
                 bool fixedRoot = reason != null;
@@ -80,7 +80,8 @@ namespace HopperFormat
                 else bounds = ObstacleGroup(root, fixedRoot);
                 // Refresh read-only diagnostics after obstacle measurement so their
                 // description matches the target's now-available bounds and member order.
-                if (fixedRoot) reason = membership.FormatAllDiagnostic(root).Message;
+                // A label may have inherited the reason from a different root.
+                if (fixedRoot) reason = membership.FormatAllDiagnostic(root).Message ?? reason;
                 var memberIds = membership.Descendants(root);
                 var physical = memberIds.Where(membership.Objects.ContainsKey).Select(id => membership.Objects[id]).Where(o => !(o is GH_Group) && o.Attributes != null).ToArray();
                 if (!fixedRoot) foreach (var obj in physical) capture.Objects[obj.InstanceGuid] = obj;

@@ -192,11 +192,11 @@ namespace HopperFormat
         {
             ResetTaps();
             if (_running) return;
-            var report = Diagnostics = new FormatDiagnostics(formatAll ? FormatCommand.AllGroups : FormatCommand.Selection)
-                { Outcome = FormatOutcome.NotReady };
-            if (_owner == null) { Show("Formatter is not attached to a document"); return; }
-            if (!_owner.SessionEligible) { Show("Formatter is disabled"); return; }
-            if (!CurrentCanvasDocument) { Show("Open this document's canvas to format"); return; }
+            var report = Diagnostics = new FormatDiagnostics(formatAll ? FormatCommand.AllGroups : FormatCommand.Selection);
+            void NotReady(string message) { report.Outcome = FormatOutcome.NotReady; Show(message); }
+            if (_owner == null) { NotReady("Formatter is not attached to a document"); return; }
+            if (!_owner.SessionEligible) { NotReady("Formatter is disabled"); return; }
+            if (!CurrentCanvasDocument) { NotReady("Open this document's canvas to format"); return; }
             if (_document.SolutionState == GH_ProcessStep.Process)
             {
                 report.Outcome = FormatOutcome.Busy;
@@ -210,7 +210,6 @@ namespace HopperFormat
             try
             {
                 report.Stage = FormatStage.Capture;
-                report.Outcome = FormatOutcome.Error;
                 FormatAllCapture all = null;
                 SelectionSnapshot capture = null;
                 Result result;

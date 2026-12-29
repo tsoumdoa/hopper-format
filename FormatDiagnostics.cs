@@ -14,7 +14,7 @@ namespace HopperFormat
     {
         internal readonly FormatCommand Command;
         internal FormatStage Stage;
-        internal FormatOutcome Outcome;
+        internal FormatOutcome Outcome = FormatOutcome.Error;
         internal FailureKind Failure, FirstInnerFailure;
         internal GroupMembership.SharedObject FirstOverlap;
         internal int Groups, OverlappingGroups, LockedGroups, CyclicGroups;
@@ -41,6 +41,7 @@ namespace HopperFormat
             if (OverlappingGroups > 0) Failure = FailureKind.Overlap;
             else if (CyclicGroups > 0) Failure = FailureKind.MembershipCycle;
             else if (LockedGroups > 0) Failure = FailureKind.Locked;
+            else if (FirstInnerFailure != FailureKind.None) Failure = FirstInnerFailure;
         }
 
         internal void RecordLayout(Result result)

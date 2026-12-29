@@ -42,6 +42,18 @@ internal static class SessionTests
             f.Canvas.ModifiersEnabled = false; Tap(f.Canvas); f.Canvas.ModifiersEnabled = true;
             Assert(f.ForwardedDown == 5 && f.Document.UndoUtil.Creates == 0, "reserved/interaction key was captured");
         });
+        Check(form, "Unexpected preflight errors stay distinct from a disabled formatter", f =>
+        {
+            f.Owner.SessionEligible = false;
+            f.Session.Run();
+            Assert(f.Session.Diagnostics.Outcome == FormatOutcome.NotReady, "disabled formatter reported an error");
+            f.Owner.SessionEligible = true;
+            f.Document.FailSolutionState = true;
+            f.Session.Run();
+            var report = f.Session.Diagnostics.Report();
+            Assert(report.Contains("Stage=Preflight") && report.Contains("Outcome=Error") && !report.Contains("injected"),
+                "preflight error lost or included private text");
+        });
         Check(form, "Session guard contains native eligibility errors and can recover", f =>
         {
             f.Document.FailSelection = true; Tap(f.Canvas);
@@ -99,6 +111,38 @@ internal static class SessionTests
                 && report.Contains("Outcome=Applied") && !report.Contains("PRIVATE")
                 && f.Document.UndoUtil.Records.Count == 2, "eligible group did not format independently");
         });
+        foreach (bool noteConflict in new[] { true, false })
+            Check(form, "FF blocks the whole shared-node family when " + (noteConflict ? "a label" : "its owner") + " conflicts", f =>
+            {
+                var third = new TestComponent();
+                var note = new TestObject { NickName = "PRIVATE note" };
+                var owner = new GH_Group();
+                var label = new GH_Group();
+                var conflict = new GH_Group();
+                owner.ObjectIDs.AddRange(new[] { f.First.InstanceGuid, f.Second.InstanceGuid });
+                label.ObjectIDs.Add(f.First.InstanceGuid);
+                if (noteConflict) label.ObjectIDs.Add(note.InstanceGuid);
+                conflict.ObjectIDs.AddRange(new[] { third.InstanceGuid, noteConflict ? note.InstanceGuid : f.Second.InstanceGuid });
+                f.Document.Objects.AddRange(new IGH_DocumentObject[] { third, note, owner, label, conflict });
+                f.Document.Selection.Clear();
+                Tap(f.Canvas);
+                var preview = f.Session.Diagnostics;
+                Assert(preview != null && preview.Stage == FormatStage.Preflight && preview.Failure == FailureKind.Overlap
+                    && preview.OverlappingGroups == 3 && f.First.Attributes == null, "preview included a blocked group or invoked layout");
+                f.Session.RunAll();
+                var report = f.Session.Diagnostics;
+                Assert(report.OverlappingGroups == 3 && report.SkippedGroups == 3 && report.Failure == FailureKind.Overlap
+                    && !report.Report().Contains("PRIVATE") && f.Document.UndoUtil.Creates == 0, "capture disagreed with preview");
+                var secondLabel = new GH_Group(); secondLabel.ObjectIDs.Add(f.Second.InstanceGuid);
+                var independent = new GH_Group(); var free = new TestComponent();
+                independent.ObjectIDs.Add(free.InstanceGuid);
+                f.Document.Objects.AddRange(new IGH_DocumentObject[] { secondLabel, independent, free });
+                Assert(FormatAllCapture.EligibleCount(f.Document) == 1, "blocked sibling label or independent root counted incorrectly");
+                f.Document.SelectedObjects();
+                var all = FormatAllCapture.Capture(f.Document, new Options());
+                Assert(all.Snapshot.Targets.Count(t => t.Fixed) == 4 && !all.Snapshot.Targets.Single(t => t.Id == independent.InstanceGuid).Fixed,
+                    "fixed roots disagree with preview");
+            });
         Check(form, "Diagnostics exclude arbitrary names, paths, IDs, debug lines and exception text", f =>
         {
             var secret = @"PRIVATE C:\Users\Client\Project.gh " + f.First.InstanceGuid;

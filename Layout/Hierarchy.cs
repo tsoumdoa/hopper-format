@@ -139,20 +139,8 @@ namespace HopperFormat.Layout
                     bool isShared = false;
                     if (paths.Count > 1)
                     {
-                        if (nonNodes.ContainsKey(entry.Key))
-                        {
-                            Guid? anchor = null;
-                            foreach (var path in paths)
-                                foreach (var id in path)
-                                {
-                                    if (!labelGroupCache[id]) continue;
-                                    var node = SingleNodeId(groups[id]);
-                                    if (anchor.HasValue && anchor.Value != node)
-                                        throw new HierarchyFailure(FailureKind.Overlap, "Overlapping membership for '" + Label(entry.Key) + "'.");
-                                    anchor = node;
-                                    break;
-                                }
-                        }
+                        if (nonNodes.ContainsKey(entry.Key) && !CompatibleNoteOwners(paths))
+                            throw new HierarchyFailure(FailureKind.Overlap, "Overlapping membership for '" + Label(entry.Key) + "'.");
                         for (int i = 0; i < paths.Count; i++)
                             for (int j = i + 1; j < paths.Count; j++)
                             {
@@ -262,6 +250,32 @@ namespace HopperFormat.Layout
                 return true;
             }
 
+            private bool CompatibleNoteOwners(List<Guid[]> paths)
+            {
+                // A note in a label follows its node. Every other owner must
+                // contain that node or be a child of a label on the same node.
+                Guid? anchor = null;
+                var labelChildren = new HashSet<Guid>();
+                foreach (var path in paths)
+                {
+                    bool inLabel = false;
+                    foreach (var id in path)
+                    {
+                        if (inLabel) { labelChildren.Add(id); continue; }
+                        if (!labelGroupCache[id]) continue;
+                        var node = SingleNodeId(groups[id]);
+                        if (anchor.HasValue && anchor.Value != node) return false;
+                        anchor = node;
+                        inLabel = true;
+                    }
+                }
+                if (!anchor.HasValue) return true;
+                foreach (var path in paths)
+                    foreach (var id in path)
+                        if (!labelChildren.Contains(id) && !members[id].Contains(anchor.Value)) return false;
+                return true;
+            }
+
             private bool NonLabelPrefixCompatible(Guid[] a, Guid[] b)
             {
                 // For a shared child, compare the paths to its parents. The
@@ -306,11 +320,15 @@ namespace HopperFormat.Layout
                 Array.Copy(path, next, path.Length);
                 next[path.Length] = group.Id;
                 // Capture reuses a label or note group when two parents reference it.
-                // Keep the second ownership path for the multi-node conflict check.
+                // Register the full path to each direct member on every visit.
+                // Flattening the shared subtree here loses the common suffix.
                 if (groups.TryGetValue(group.Id, out var previous) && ReferenceEquals(previous, group)
                     && members.TryGetValue(group.Id, out var shared) && shared.Count(nodes.ContainsKey) <= 1)
                 {
-                    foreach (var id in shared) Own(id, next);
+                    foreach (var node in group.Nodes)
+                        if (!excluded.Contains(node.Id)) Own(node.Id, next);
+                    foreach (var note in group.NonNodes) Own(note.Id, next);
+                    foreach (var child in group.Children) Collect(child, next);
                     return shared;
                 }
                 if (groups.ContainsKey(group.Id) || nodes.ContainsKey(group.Id) || nonNodes.ContainsKey(group.Id))
@@ -580,7 +598,7 @@ namespace HopperFormat.Layout
                         {
                             var top = tops[node.Id];
                             foreach (var id in unit.Members)
-                                if (nonNodes.TryGetValue(id, out var note) && owners[id].Count == 1)
+                                if (nonNodes.TryGetValue(id, out var note) && !previous.Members.Contains(id))
                                     tops[id] = new Vec2(note.Bounds.X + LayoutSolver.Round(top.X - node.CurrentTop.X),
                                         note.Bounds.Y + LayoutSolver.Round(top.Y - node.CurrentTop.Y));
                         }

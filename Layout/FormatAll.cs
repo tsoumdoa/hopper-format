@@ -242,7 +242,7 @@ namespace HopperFormat.Layout
                     || result?.FailureKind == FailureKind.Overlap || result?.FailureKind == FailureKind.Locked;
                 if (reason != null)
                 {
-                    if (firstInnerFailure == FailureKind.None && !fixedTarget)
+                    if (firstInnerFailure == FailureKind.None && (!fixedTarget || result?.Success == false))
                         firstInnerFailure = result != null && result.FailureKind != FailureKind.None
                             ? result.FailureKind : FailureKind.Other;
                     skipped++;
@@ -271,7 +271,7 @@ namespace HopperFormat.Layout
                 {
                     var alias = sortedTargets[ti];
                     if (!aliases.ContainsKey(alias.Id)) continue;
-                    skipped++; Notice(Skipped(alias, "its node belongs to a fixed group") + " (fixed)");
+                    skipped++; Notice(Skipped(alias, alias.SkipReason ?? "its node belongs to a fixed group") + " (fixed)");
                 }
                 Notice("Format all: 0 formatted, " + skipped + " skipped, 0 dissolved");
                 return new FormatAllResult { Skipped = skipped, FirstInnerFailure = firstInnerFailure, Layout = new Result {
@@ -417,7 +417,7 @@ namespace HopperFormat.Layout
                     if (!aliases.ContainsKey(alias.Id)) continue;
                     var node = physicalMembers[alias.Id][nodeIds[alias.Id][0]];
                     if (!tops.TryGetValue(node.Id, out var top))
-                    { skipped++; Notice(Skipped(alias, "its node belongs to a fixed group") + " (fixed)"); continue; }
+                    { skipped++; Notice(Skipped(alias, alias.SkipReason ?? "its node belongs to a fixed group") + " (fixed)"); continue; }
                     if (alias.SkipReason == null) formatted++;
                     else { skipped++; Notice(Skipped(alias, alias.SkipReason) + " (moves rigidly with its node)"); }
                     double dx = LayoutSolver.Round(top.X - node.Bounds.X), dy = LayoutSolver.Round(top.Y - node.Bounds.Y);

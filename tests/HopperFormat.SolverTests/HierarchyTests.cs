@@ -30,10 +30,15 @@ internal static class HierarchyTests
     private static HierarchySnapshot Applied(HierarchySnapshot s, Result r, Random shuffle = null)
     {
         T[] Order<T>(IEnumerable<T> items) => shuffle == null ? items.ToArray() : items.OrderBy(_ => shuffle.Next()).ToArray();
-        HierarchyGroup Copy(HierarchyGroup g) => new HierarchyGroup { Id = g.Id, Label = g.Label, Padding = g.Padding, MemberPadding = g.MemberPadding, Locked = g.Locked, TagSize = g.TagSize,
-            Nodes = Order(g.Nodes.Select(n => AppliedNode(n, r))), Children = Order(g.Children.Select(Copy)),
-            NonNodes = Order(g.NonNodes.Select(n => new NonNodeMember { Id = n.Id, Label = n.Label, PivotOffset = n.PivotOffset,
-                Bounds = new Box(r.Tops[n.Id].X, r.Tops[n.Id].Y, n.Bounds.Width, n.Bounds.Height) })) };
+        var copies = new Dictionary<HierarchyGroup, HierarchyGroup>();
+        HierarchyGroup Copy(HierarchyGroup g)
+        {
+            if (copies.TryGetValue(g, out var copy)) return copy;
+            return copies[g] = new HierarchyGroup { Id = g.Id, Label = g.Label, Padding = g.Padding, MemberPadding = g.MemberPadding, Locked = g.Locked, TagSize = g.TagSize,
+                Nodes = Order(g.Nodes.Select(n => AppliedNode(n, r))), Children = Order(g.Children.Select(Copy)),
+                NonNodes = Order(g.NonNodes.Select(n => new NonNodeMember { Id = n.Id, Label = n.Label, PivotOffset = n.PivotOffset,
+                    Bounds = new Box(r.Tops[n.Id].X, r.Tops[n.Id].Y, n.Bounds.Width, n.Bounds.Height) })) };
+        }
         return new HierarchySnapshot { Groups = Order(s.Groups.Select(Copy)), LooseNodes = Order(s.LooseNodes.Select(n => AppliedNode(n, r))),
             Edges = Order(s.Edges), Inbound = Order(s.Inbound), Outbound = Order(s.Outbound), Options = s.Options };
     }
@@ -62,6 +67,52 @@ internal static class HierarchyTests
                 Near(r.Tops[note.Id].X, r.Tops[b.Id].X - 10, "shared note X");
                 Near(r.Tops[note.Id].Y, r.Tops[b.Id].Y + 65, "shared note Y");
                 Stable(s, r);
+            }
+        });
+        Check("Two labels sharing the same note carry it once with their node", () => {
+            var a = N(1); var b = N(2, 500, 200);
+            var note = new NonNodeMember { Id = Id(77), Bounds = new Box(490, 265, 25, 30) };
+            var first = G(99, new[] { b }); var second = G(101, new[] { b });
+            first.NonNodes = second.NonNodes = new[] { note };
+            var roots = new[] { first, G(100, new[] { a, b }), second };
+            foreach (var groups in new[] { roots, new[] { G(102, Array.Empty<Node>(), roots) } })
+            {
+                var s = new HierarchySnapshot { Groups = groups, Edges = new[] { E(a, b) } };
+                var r = Solve(s);
+                Near(r.Tops[note.Id].X, r.Tops[b.Id].X - 10, "shared note X");
+                Near(r.Tops[note.Id].Y, r.Tops[b.Id].Y + 65, "shared note Y");
+                Assert(r.Moves.Count(m => m.Id == note.Id) == 1, "note must move exactly once");
+                Stable(s, r);
+            }
+        });
+        foreach (bool labelChild in new[] { true, false })
+            Check("Shared child with nested notes preserves all paths, label child = " + labelChild, () => {
+                foreach (int wrapperId in new[] { 99, 101 })
+                {
+                    var a = N(1); var b = N(2, 500, 200);
+                    var notes = G(103, Array.Empty<Node>());
+                    notes.NonNodes = new[] { new NonNodeMember { Id = Id(77), Bounds = new Box(490, 265, 25, 30) } };
+                    var child = G(102, labelChild ? new[] { b } : Array.Empty<Node>(), notes);
+                    var owner = G(100, labelChild ? new[] { a } : new[] { a, b }, child);
+                    var wrapper = G(wrapperId, labelChild ? Array.Empty<Node>() : new[] { b }, child);
+                    var s = new HierarchySnapshot { Groups = new[] { owner, wrapper }, Edges = new[] { E(a, b) } };
+                    var r = Solve(s);
+                    Assert(r.GroupBoxes.ContainsKey(notes.Id), "missing nested notes");
+                    Stable(s, r);
+                    var root = G(104, Array.Empty<Node>(), owner, wrapper);
+                    s.Groups = new[] { root };
+                    var all = FormatAllSolver.Solve(new FormatAllSnapshot { Targets = new[] {
+                        new FormatAllTarget { Id = root.Id, Hierarchy = s } } });
+                    Assert(all.Layout.Success && all.Formatted == 1 && all.Skipped == 0, "format all incorrectly rejected shared child");
+                }
+            });
+        Check("Direct hierarchy rejects a label sharing a note with an unrelated group", () => {
+            var label = G(100, new[] { N(1) });
+            foreach (var other in new[] { G(101, new[] { N(2), N(3) }), G(102, Array.Empty<Node>()) })
+            {
+                label.NonNodes = other.NonNodes = new[] { new NonNodeMember { Id = Id(77), Bounds = new Box(10,10,25,30) } };
+                var r = HierarchySolver.Solve(new HierarchySnapshot { Groups = new[] { label, other } });
+                Assert(!r.Success && r.FailureKind == FailureKind.Overlap, "unrelated note owner accepted");
             }
         });
         Check("A shared label follows its node when selected roots collapse to one unit", () => {
