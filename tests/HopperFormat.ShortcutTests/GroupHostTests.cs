@@ -14,6 +14,110 @@ internal static class GroupHostTests
     { try { test(); Console.WriteLine("PASS " + name); } catch (Exception e) { failures++; Console.WriteLine("FAIL " + name + ": " + e.Message); } }
     internal static int Run()
     {
+        Check("Two labels sharing a note or note-only subgroup cannot move it with different nodes", () => {
+            foreach (bool nested in new[] { false, true })
+            {
+                var d = new GH_Document();
+                var a = new TestComponent(); var b = new TestComponent { InitialPivot = new PointF(247,9) };
+                var note = new TestObject { InitialPivot = new PointF(127,9), Size = new SizeF(50,20) };
+                var left = new GH_Group(); var right = new GH_Group();
+                d.Objects.AddRange(new IGH_DocumentObject[] { a, b, note, left, right });
+                var shared = note.InstanceGuid;
+                if (nested)
+                {
+                    var child = new GH_Group();
+                    child.ObjectIDs.Add(shared);
+                    d.Objects.Add(child);
+                    shared = child.InstanceGuid;
+                }
+                left.ObjectIDs.AddRange(new[] { a.InstanceGuid, shared });
+                right.ObjectIDs.AddRange(new[] { b.InstanceGuid, shared });
+                d.Selection.AddRange(new[] { left, right });
+                Assert(SelectionSnapshot.Capture(d, new Options()).Failure == FailureKind.Overlap
+                    && FormatAllCapture.EligibleCount(d) == 0 && a.Attributes == null, "conflict missed by preflight");
+                var all = FormatAllSolver.Solve(FormatAllCapture.Capture(d, new Options()).Snapshot);
+                Assert(all.Skipped == 2 && all.Layout.Moves.Count == 0 && !all.Layout.Success, "shared note moved");
+                right.ObjectIDs[0] = a.InstanceGuid;
+                Assert(FormatAllCapture.EligibleCount(d) == 2, "same-node labels rejected");
+                var selection = HierarchySolver.Solve(SelectionSnapshot.Capture(d, new Options()).Hierarchy);
+                Assert(selection.Success && selection.Moves.Count == 0, "shared note rejected by selection: " + selection.Diagnostic);
+                all = FormatAllSolver.Solve(FormatAllCapture.Capture(d, new Options()).Snapshot);
+                Assert(all.Layout.Success && all.Skipped == 0, "same-node labels did not format");
+                left.ObjectIDs.Add(b.InstanceGuid);
+                selection = HierarchySolver.Solve(SelectionSnapshot.Capture(d, new Options()).Hierarchy);
+                Assert(selection.Success && !selection.Unstable, "label and owner sharing a note: " + selection.Diagnostic);
+            }
+        });
+        Check("A child label can be referenced by both a wrapper and the node's real owner", () => {
+            var d = new GH_Document();
+            var a = new TestComponent(); var b = new TestComponent { InitialPivot = new PointF(500,500) };
+            var child = new GH_Group(); child.ObjectIDs.Add(b.InstanceGuid);
+            var owner = new GH_Group(); owner.ObjectIDs.AddRange(new[] { a.InstanceGuid, child.InstanceGuid });
+            var wrapper = new GH_Group(); wrapper.ObjectIDs.Add(child.InstanceGuid);
+            TestParam.Connect(a.Params.Output[0], b.Params.Input[0]);
+            d.Objects.AddRange(new IGH_DocumentObject[] { a, b, child, owner, wrapper });
+            d.Selection.AddRange(new[] { owner, wrapper });
+            var capture = SelectionSnapshot.Capture(d, new Options());
+            Assert(capture.Diagnostic == null, capture.Diagnostic);
+            var r = HierarchySolver.Solve(capture.Hierarchy);
+            Assert(r.Success && r.Moves.Count > 0, r.Diagnostic);
+            Assert(FormatApplier.Apply(d, r.Moves, capture.Objects, out var status, true), status);
+            var again = HierarchySolver.Solve(SelectionSnapshot.Capture(d, new Options()).Hierarchy);
+            Assert(again.Success && !again.Unstable && again.Moves.Count == 0, "shared child did not settle");
+            var parent = new GH_Group();
+            parent.ObjectIDs.AddRange(new[] { owner.InstanceGuid, wrapper.InstanceGuid });
+            d.Objects.Add(parent);
+            d.SelectedObjects();
+            var all = FormatAllSolver.Solve(FormatAllCapture.Capture(d, new Options()).Snapshot);
+            Assert(all.Formatted == 1 && all.Skipped == 0 && all.Layout.Success, "shared child mistaken for cycle");
+        });
+        Check("Format all clears the new position of a shared label and its note", () => {
+            var d = new GH_Document();
+            var a = new TestComponent { InitialPivot = new PointF(100,100) };
+            var b = new TestComponent { InitialPivot = new PointF(125,225) };
+            var c = new TestComponent { InitialPivot = new PointF(475,100) };
+            var note = new TestObject { InitialPivot = new PointF(365,225) };
+            var owner = new GH_Group(); owner.ObjectIDs.AddRange(new[] { a.InstanceGuid, b.InstanceGuid });
+            var label = new GH_Group(); label.ObjectIDs.AddRange(new[] { b.InstanceGuid, note.InstanceGuid });
+            var other = new GH_Group(); other.ObjectIDs.Add(c.InstanceGuid);
+            TestParam.Connect(a.Params.Output[0], b.Params.Input[0]);
+            d.Objects.AddRange(new IGH_DocumentObject[] { a, b, c, note, owner, label, other });
+            d.SelectedObjects();
+            var capture = FormatAllCapture.Capture(d, new Options());
+            var result = FormatAllSolver.Solve(capture.Snapshot);
+            Assert(result.Formatted == 3 && result.Layout.Success, result.Layout.Diagnostic);
+            Assert(FormatApplier.Apply(d, result.Layout.Moves, capture.Objects, out var status, true, true), status);
+            var again = FormatAllSolver.Solve(FormatAllCapture.Capture(d, new Options()).Snapshot);
+            Assert(other.Attributes.Bounds.Left >= label.Attributes.Bounds.Right + 50
+                && note.Attributes.Pivot.X - b.Attributes.Pivot.X == 240, "label hit unrelated group or lost its note");
+            Assert(again.Layout.Success && again.Layout.Moves.Count == 0, "label moved again");
+        });
+        Check("A label sharing a note with its owner reserves its remeasured tag in one pass", () => {
+            var d = new GH_Document();
+            var a = new TestComponent { InitialPivot = new PointF(7,9) };
+            var b = new TestComponent { InitialPivot = new PointF(407,9) };
+            var c = new TestComponent { InitialPivot = new PointF(647,9) };
+            var note = new TestObject { InitialPivot = new PointF(507,9) };
+            var owner = new GH_Group(); owner.ObjectIDs.AddRange(new[] { a.InstanceGuid, b.InstanceGuid, note.InstanceGuid });
+            var label = new GH_Group { NickName = new string('W',104) };
+            label.ObjectIDs.AddRange(new[] { b.InstanceGuid, note.InstanceGuid });
+            var other = new GH_Group(); other.ObjectIDs.Add(c.InstanceGuid);
+            TestParam.Connect(a.Params.Output[0], b.Params.Input[0]);
+            d.Objects.AddRange(new IGH_DocumentObject[] { a, b, c, note, owner, label, other });
+            d.SelectedObjects();
+            var capture = FormatAllCapture.Capture(d, new Options());
+            var result = FormatAllSolver.Solve(capture.Snapshot);
+            Assert(result.Formatted == 3 && result.Layout.Success, result.Layout.Diagnostic);
+            var predicted = result.Layout.GroupBoxes[label.InstanceGuid];
+            Assert(FormatApplier.Apply(d, result.Layout.Moves, capture.Objects, out var status, true, true), status);
+            var next = FormatAllCapture.Capture(d, new Options());
+            var actual = label.Attributes.Bounds;
+            Assert(actual.X == predicted.X && actual.Width == predicted.Width, "shared note changed the predicted label width");
+            Assert(other.Attributes.Bounds.Left >= GroupFootprint.IncludeTag(predicted, GroupTag.Measure(label)).Right + 50,
+                "shared note left tag in the next group");
+            var again = FormatAllSolver.Solve(next.Snapshot);
+            Assert(again.Layout.Success && again.Layout.Moves.Count == 0, "shared note needed a second format");
+        });
         Check("Group apply composes pivots once, records Format groups and refreshes every ancestor including labels", () => {
             var f = new Fixture(); var capture = SelectionSnapshot.Capture(f.Document, new Options()); var r = HierarchySolver.Solve(capture.Hierarchy);
             Assert(r.Success && !r.Unstable && r.Moves.Count > 0, r.Diagnostic);

@@ -31,6 +31,7 @@ namespace HopperFormat
 
         internal string Status { get; private set; } = "Select components to format";
         internal int LastMoves { get; private set; }
+        internal FormatDiagnostics Diagnostics { get; private set; }
         internal IEnumerable<string> Log(bool debug) => debug ? _log.Concat(_detail) : _log;
 
         internal FormatSession(Func<GH_Canvas, Action<string, Action>, FeedbackPill> pillFactory = null,
@@ -127,14 +128,23 @@ namespace HopperFormat
                 && !CanvasShortcutHook.HasReservedShortcut(_canvas, key);
                 if (!scope) return;
                 var selected = _document.SelectedObjects().ToArray();
-                eligible = selected.Length == 0 ? GroupMembership.TopLevelGroups(_document).Any(g => !GroupMembership.IsLocked(g))
+                var roots = selected.Length == 0 ? GroupMembership.TopLevelGroups(_document) : null;
+                eligible = roots != null ? roots.Any(g => !GroupMembership.IsLocked(g))
                     : selected.Any(o => SelectionSnapshot.IsNode(o) || o is Grasshopper.Kernel.Special.GH_Group);
                 if (!eligible)
                 {
                     // Hint only: eligibility checks must preserve the last run's outputs.
+                    Diagnostics = new FormatDiagnostics(roots == null ? FormatCommand.Selection : FormatCommand.AllGroups);
+                    if (roots != null)
+                    {
+                        foreach (var root in roots) Diagnostics.CheckGroup(FailureKind.Locked);
+                        if (roots.Length == 0 && _document.Objects.OfType<Grasshopper.Kernel.Special.GH_Group>().Any())
+                            Diagnostics.Failure = FailureKind.MembershipCycle;
+                    }
+                    Diagnostics.NoTargets();
                     ShowPill(selected.Length == 0 ? "No groups to format" : "Select components to format");
                 }
-            });
+            }, false, shortcut: true);
             return eligible;
         }
 
@@ -150,9 +160,18 @@ namespace HopperFormat
                 var selected = _document.SelectedObjects();
                 if (selected.Count == 0)
                 {
-                    int count = FormatAllCapture.EligibleCount(_document);
-                    if (count == 0) { _firstTap = null; ShowPill("No groups to format"); return; }
-                    _firstTap = timestamp;
+                    var preview = new FormatDiagnostics(FormatCommand.AllGroups);
+                    int count = FormatAllCapture.EligibleCount(_document, preview);
+                    if (count == 0)
+                    {
+                        _firstTap = null;
+                        Diagnostics = preview;
+                        preview.NoTargets();
+                        ShowPill(preview.OverlappingGroups > 0
+                            ? "Overlapping membership · use Format all groups for details" : "No groups to format");
+                        return;
+                    }
+                    _firstTap = Stopwatch.GetTimestamp();
                     ShowPill($"Format all groups ({count}) · tap F again");
                 }
                 else
@@ -164,7 +183,7 @@ namespace HopperFormat
             }
             _firstTap = null;
             if (_document.SelectedObjects().Count == 0) RunAll(); else Run();
-        });
+        }, false, shortcut: true);
 
         internal void Run() => Run(false);
         internal void RunAll() => Run(true);
@@ -173,11 +192,14 @@ namespace HopperFormat
         {
             ResetTaps();
             if (_running) return;
+            var report = Diagnostics = new FormatDiagnostics(formatAll ? FormatCommand.AllGroups : FormatCommand.Selection)
+                { Outcome = FormatOutcome.NotReady };
             if (_owner == null) { Show("Formatter is not attached to a document"); return; }
             if (!_owner.SessionEligible) { Show("Formatter is disabled"); return; }
             if (!CurrentCanvasDocument) { Show("Open this document's canvas to format"); return; }
             if (_document.SolutionState == GH_ProcessStep.Process)
             {
+                report.Outcome = FormatOutcome.Busy;
                 Show("Wait for the current solution to finish");
                 return;
             }
@@ -187,42 +209,70 @@ namespace HopperFormat
             _detail.Clear();
             try
             {
+                report.Stage = FormatStage.Capture;
+                report.Outcome = FormatOutcome.Error;
+                FormatAllCapture all = null;
+                SelectionSnapshot capture = null;
+                Result result;
                 if (formatAll)
                 {
-                    var all = FormatAllCapture.Capture(_document, _options);
+                    all = FormatAllCapture.Capture(_document, _options, report);
                     _log.AddRange(all.Log);
+                    report.Objects = all.Objects.Count;
+                    report.Wires = all.Snapshot.Wires.Count;
+                    report.CaptureWarnings = all.Log.Count;
+                    report.Stage = FormatStage.Solve;
                     var outcome = FormatAllSolver.Solve(all.Snapshot);
-                    var layout = outcome.Layout;
-                    AppendLog(layout);
-                    if (!layout.Success) { Finish(layout.Diagnostic); return; }
-                    all.IncludeSatellites(layout);
-                    var backward = BackwardWireCapture.Count(all.Snapshot.Wires, layout.Moves, all.Objects);
-                    bool applied = FormatApplier.Apply(_document, layout.Moves, all.Objects, out var allStatus, true, true, all.Membership);
-                    if (applied)
-                    {
-                        LastMoves = layout.Moves.Count;
-                        if (outcome.Skipped > 0) allStatus += $" ({outcome.Skipped} skipped)";
-                        if (layout.Unstable) allStatus += " (not fully settled, FF again may adjust)";
-                        allStatus = ReportBackward(allStatus, backward);
-                    }
-                    Finish(allStatus);
-                    return;
+                    result = outcome.Layout;
+                    report.SkippedGroups = outcome.Skipped;
+                    report.FirstInnerFailure = outcome.FirstInnerFailure;
                 }
-                var capture = SelectionSnapshot.Capture(_document, _options);
-                // Skips are always visible. Debug additionally includes solver details.
-                _log.AddRange(capture.Skipped);
-                if (capture.Diagnostic != null) { Finish(capture.Diagnostic); return; }
-                var locked = capture.Membership.LockedDiagnostic(capture.CandidateIds);
-                if (locked != null) { Finish(locked); return; }
-                if (capture.Objects.Count == 0) { Finish("Select components to format"); return; }
-                var result = capture.Hierarchy == null ? _solve(capture.Snapshot) : _solveHierarchy(capture.Hierarchy);
+                else
+                {
+                    capture = SelectionSnapshot.Capture(_document, _options);
+                    _log.AddRange(capture.Skipped);
+                    report.Candidates = capture.CandidateIds.Count;
+                    report.CaptureWarnings = capture.Skipped.Count;
+                    if (capture.Diagnostic != null)
+                    {
+                        report.Outcome = FormatOutcome.Refused;
+                        report.Failure = capture.Failure;
+                        report.FirstOverlap = capture.Shared;
+                        Finish(capture.Diagnostic);
+                        return;
+                    }
+                    report.Objects = capture.Objects.Count;
+                    report.Wires = capture.Snapshot.Edges.Count + capture.Snapshot.Inbound.Count + capture.Snapshot.Outbound.Count;
+                    var locked = capture.Membership.LockedDiagnostic(capture.CandidateIds);
+                    if (locked != null)
+                    {
+                        report.Outcome = FormatOutcome.Refused;
+                        report.Failure = FailureKind.Locked;
+                        Finish(locked);
+                        return;
+                    }
+                    if (capture.Objects.Count == 0) { report.NoTargets(); Finish("Select components to format"); return; }
+                    report.Stage = FormatStage.Solve;
+                    result = capture.Hierarchy == null ? _solve(capture.Snapshot) : _solveHierarchy(capture.Hierarchy);
+                }
+                report.RecordLayout(result);
                 AppendLog(result);
                 if (!result.Success) { Finish(result.Diagnostic); return; }
-                var backwardSelection = BackwardWireCapture.Count(_document, result.Moves, capture.Objects);
-                var success = FormatApplier.Apply(_document, result.Moves, capture.Objects, out var status, capture.ContainsGroups, membership: capture.Membership);
-                if (success) LastMoves = result.Moves.Count;
-                if (success && result.Unstable) status += " (not fully settled, FF again may adjust)";
-                if (success) status = ReportBackward(status, backwardSelection);
+                report.Stage = FormatStage.CheckWires;
+                all?.IncludeSatellites(result);
+                var objects = all?.Objects ?? capture.Objects;
+                var backward = BackwardWireCapture.Count(all?.Snapshot.Wires ?? BackwardWireCapture.Capture(_document), result.Moves, objects);
+                report.Stage = FormatStage.Apply;
+                if (FormatApplier.Apply(_document, result.Moves, objects, out var status, formatAll || capture.ContainsGroups,
+                    formatAll, all?.Membership ?? capture.Membership, report))
+                {
+                    report.AppliedMoves = LastMoves = result.Moves.Count;
+                    report.Outcome = LastMoves > 0 ? FormatOutcome.Applied : FormatOutcome.NoChanges;
+                    report.Backward = backward;
+                    if (report.SkippedGroups > 0) status += $" ({report.SkippedGroups} skipped)";
+                    if (result.Unstable) status += " (not fully settled, FF again may adjust)";
+                    status = ReportBackward(status, backward);
+                }
                 Finish(status);
             }
             finally { _running = false; }
@@ -241,6 +291,8 @@ namespace HopperFormat
         private void Finish(string status)
         {
             _log.Insert(0, status);
+            if (Diagnostics.Failure == FailureKind.Overlap || Diagnostics.OverlappingGroups > 0)
+                _log.Add("Overlapping membership means unrelated groups share an object. Check group membership or select just the nodes to format.");
             Show(status);
         }
 
@@ -271,11 +323,12 @@ namespace HopperFormat
 
         internal void Guard(string where, Action action) => Guard(where, action, false);
 
-        private void Guard(string where, Action action, bool fromPill)
+        private void Guard(string where, Action action, bool fromPill, bool shortcut = false)
         {
             try { action(); }
             catch (Exception error)
             {
+                if (shortcut) Diagnostics = new FormatDiagnostics(FormatCommand.Shortcut);
                 if (fromPill)
                 {
                     _pillDisabled = true;
@@ -307,6 +360,7 @@ namespace HopperFormat
                 }
                 _owner = null;
                 _document = null;
+                Diagnostics = null;
             }
         });
     }

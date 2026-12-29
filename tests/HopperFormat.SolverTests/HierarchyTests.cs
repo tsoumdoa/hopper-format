@@ -18,7 +18,7 @@ internal static class HierarchyTests
     private static IEnumerable<HierarchyGroup> Groups(HierarchyGroup g) => new[] { g }.Concat(g.Children.SelectMany(Groups));
     // Geometry fixtures do not share a labelled node with an unrelated group.
     private static bool SeeThrough(HierarchyGroup g) => Nodes(g).Count() == 1 &&
-        !Groups(g).SelectMany(c => c.NonNodes).Any() && (g.TagSize.X <= 0 || g.TagSize.Y <= 0);
+        !Groups(g).SelectMany(c => c.NonNodes).Any() && !Groups(g).Any(c => c.TagSize.X > 0 && c.TagSize.Y > 0);
     private static void Assert(bool ok, string message) { if (!ok) throw new Exception(message); }
     private static void Near(double a, double b, string message) => Assert(Math.Abs(a - b) < 1e-7, message + ": " + a + " != " + b);
     private static void Check(string name, Action test)
@@ -42,6 +42,28 @@ internal static class HierarchyTests
     { var again = Solve(Applied(s, r)); Assert(again.Moves.Count == 0, "second FF moved " + string.Join(",", again.Moves.Select(m => m.Id + "=" + m.Pivot.X + "," + m.Pivot.Y + " (top delta " + (again.Tops[m.Id].X - r.Tops[m.Id].X) + "," + (again.Tops[m.Id].Y - r.Tops[m.Id].Y) + ")"))); }
     internal static int Run()
     {
+        Check("An unnamed wrapper reserves its nested name tag with node spacing", () => {
+            var a = N(1); var b = N(2, 0, 200);
+            var label = G(100, new[] { b }); label.TagSize = new Vec2(250, 24);
+            var wrapper = G(101, Array.Empty<Node>(), label);
+            var s = new HierarchySnapshot { Groups = new[] { G(102, new[] { a }, wrapper) } };
+            var r = Solve(s);
+            Near(r.GroupFootprints[label.Id].Y - Placed(a, r).Bottom, s.Options.GapY, "nested tag gap");
+            Stable(s, r);
+        });
+        Check("A shared label's own notes keep their offset after the owner formats its nodes", () => {
+            foreach (int labelId in new[] { 99, 101 })
+            {
+                var a = N(1); var b = N(2, 500, 200);
+                var note = new NonNodeMember { Id = Id(77), Bounds = new Box(490, 265, 25, 30) };
+                var label = G(labelId, new[] { b }); label.NonNodes = new[] { note };
+                var s = new HierarchySnapshot { Groups = new[] { label, G(100, new[] { a, b }) }, Edges = new[] { E(a, b) } };
+                var r = Solve(s);
+                Near(r.Tops[note.Id].X, r.Tops[b.Id].X - 10, "shared note X");
+                Near(r.Tops[note.Id].Y, r.Tops[b.Id].Y + 65, "shared note Y");
+                Stable(s, r);
+            }
+        });
         Check("A shared label follows its node when selected roots collapse to one unit", () => {
             foreach (int labelId in new[] { 99, 101 })
             {

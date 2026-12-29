@@ -10,7 +10,7 @@ namespace HopperFormat.Layout
             try { return SolveCore(snapshot); }
             catch (ColumnWindows.WindowLimitException)
             {
-                return new Result { Diagnostic = "Too many external wire constraints. Format a smaller selection." };
+                return new Result { FailureKind = FailureKind.WireLimit, Diagnostic = "Too many external wire constraints. Format a smaller selection." };
             }
         }
 
@@ -18,8 +18,8 @@ namespace HopperFormat.Layout
         {
             Graph original;
             string diagnostic;
-            if (!Graph.TryCreate(snapshot, out original, out diagnostic))
-                return new Result { Success = false, Diagnostic = diagnostic };
+            if (!Graph.TryCreate(snapshot, out original, out diagnostic, out var failure))
+                return new Result { FailureKind = failure, Diagnostic = diagnostic };
             var anchor = MinTop(original.Nodes);
             var result = new Result { Success = true, Anchor = anchor };
             var log = new List<string>();
