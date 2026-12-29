@@ -3,11 +3,15 @@ using System.Collections.Generic;
 using System.Linq;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Special;
+using HopperFormat.Layout;
 
 namespace HopperFormat
 {
     internal static class GroupMembership
     {
+        internal enum SharedObject { None, Node, Group, Other }
+        internal readonly record struct Check(FailureKind Kind, string Message, SharedObject Shared = SharedObject.None);
+
         // One read-only membership graph per capture/preflight. Geometry may change
         // during capture, so descriptions are deliberately not cached here.
         internal sealed class Index
@@ -21,7 +25,7 @@ namespace HopperFormat
             private readonly Dictionary<Guid, List<Guid>> parents = new Dictionary<Guid, List<Guid>>();
             private readonly Dictionary<Guid, HashSet<Guid>> descendants = new Dictionary<Guid, HashSet<Guid>>();
             private readonly Dictionary<Guid, HashSet<Guid>> ancestors = new Dictionary<Guid, HashSet<Guid>>();
-            private readonly Dictionary<Guid, bool> labels = new Dictionary<Guid, bool>();
+            private readonly Dictionary<Guid, Guid?> labelNodes = new Dictionary<Guid, Guid?>();
             private readonly Dictionary<Guid, bool> conflicts = new Dictionary<Guid, bool>();
 
             internal Index(GH_Document document)
@@ -86,40 +90,60 @@ namespace HopperFormat
             internal IReadOnlyList<GH_Group> Ancestors(IEnumerable<Guid> ids) => ids.SelectMany(AncestorIds)
                 .Distinct().OrderBy(id => id).Select(id => Groups[id]).ToArray();
 
-            private bool LabelGroup(Guid id)
+            private Guid? LabelNode(Guid id)
             {
-                if (!labels.TryGetValue(id, out var label))
-                    labels[id] = label = Descendants(Groups[id]).Count(member => Objects.TryGetValue(member, out var obj) && SelectionSnapshot.IsNode(obj)) == 1;
-                return label;
+                if (labelNodes.TryGetValue(id, out var node)) return node;
+                foreach (var member in Descendants(Groups[id]))
+                {
+                    if (!Objects.TryGetValue(member, out var obj) || !SelectionSnapshot.IsNode(obj)) continue;
+                    if (node.HasValue) return labelNodes[id] = null;
+                    node = member;
+                }
+                return labelNodes[id] = node;
             }
 
             private bool ConflictingOwners(Guid id)
             {
                 if (conflicts.TryGetValue(id, out var conflict)) return conflict;
+                var containers = AncestorIds(id);
+                if (containers.Count > 1 && !SelectionSnapshot.IsNode(Objects[id]))
+                {
+                    // A shared note (possibly inside a note-only child) cannot
+                    // follow two labels that move with different nodes.
+                    var anchor = containers.Select(LabelNode).FirstOrDefault(node => node.HasValue);
+                    if (anchor.HasValue)
+                    {
+                        var anchorOwners = AncestorIds(anchor.Value);
+                        foreach (var other in containers)
+                            if (!anchorOwners.Contains(other) && !AncestorIds(other).Any(parent => LabelNode(parent).HasValue))
+                                return conflicts[id] = true;
+                    }
+                }
                 // Non-label owners must form a single ancestry chain. Checking
                 // adjacent owners in depth order avoids comparing every pair.
-                var owners = AncestorIds(id).Where(owner => !LabelGroup(owner))
+                var owners = containers.Where(owner => !LabelNode(owner).HasValue)
                     .OrderBy(owner => AncestorIds(owner).Count).ThenBy(owner => owner).ToArray();
                 for (int i = 1; i < owners.Length; i++)
                     if (!AncestorIds(owners[i]).Contains(owners[i - 1])) return conflicts[id] = true;
                 return conflicts[id] = false;
             }
 
-            internal string OwnershipDiagnostic(IEnumerable<Guid> ids)
+            internal Check OwnershipDiagnostic(IEnumerable<Guid> ids)
             {
                 var targets = new HashSet<Guid>(ids);
                 var relevant = Ancestors(targets).Concat(targets.Where(Groups.ContainsKey).Select(id => Groups[id]))
                     .Distinct().OrderBy(g => g.InstanceGuid);
                 foreach (var group in relevant)
                     if (AncestorIds(group.InstanceGuid).Contains(group.InstanceGuid))
-                        return $"{SelectionSnapshot.DescribeGroup(Document, group, this)}: group membership cycle";
+                        return new Check(FailureKind.MembershipCycle, $"{SelectionSnapshot.DescribeGroup(Document, group, this)}: group membership cycle");
                 foreach (var obj in targets.Where(Objects.ContainsKey).Select(id => Objects[id])
                     .OrderBy(o => SelectionSnapshot.IsNode(o) ? 0 : o is GH_Group ? 2 : 1).ThenBy(o => o.InstanceGuid))
                     if (ConflictingOwners(obj.InstanceGuid))
                         return obj is GH_Group group
-                            ? $"{SelectionSnapshot.DescribeGroup(Document, group, this)}: Overlapping membership"
-                            : $"Overlapping membership for '{SelectionSnapshot.Label(obj)}'";
-                return null;
+                            ? new Check(FailureKind.Overlap, $"{SelectionSnapshot.DescribeGroup(Document, group, this)}: Overlapping membership", SharedObject.Group)
+                            : new Check(FailureKind.Overlap, $"Overlapping membership for '{SelectionSnapshot.Label(obj)}'",
+                                SelectionSnapshot.IsNode(obj) ? SharedObject.Node : SharedObject.Other);
+                return default;
             }
 
             internal string LockedDiagnostic(IEnumerable<Guid> ids)
@@ -130,10 +154,42 @@ namespace HopperFormat
                 return locked == null ? null : $"{SelectionSnapshot.DescribeGroup(Document, locked, this)}: Selection belongs to locked group";
             }
 
-            internal string FormatAllDiagnostic(GH_Group root)
+            internal Check FormatAllDiagnostic(GH_Group root)
             {
                 var ids = Descendants(root).Concat(new[] { root.InstanceGuid }).ToArray();
-                return OwnershipDiagnostic(ids) ?? LockedDiagnostic(ids);
+                var ownership = OwnershipDiagnostic(ids);
+                if (ownership.Kind != FailureKind.None) return ownership;
+                var locked = LockedDiagnostic(ids);
+                return locked == null ? default : new Check(FailureKind.Locked, locked);
+            }
+
+            // A root and all labels on its nodes move together. A conflict in
+            // either direction fixes the entire set, including sibling labels.
+            internal Dictionary<Guid, Check> FormatAllChecks()
+            {
+                var checks = new Dictionary<Guid, Check>(Roots.Length);
+                var blocked = new Queue<GH_Group>();
+                foreach (var root in Roots)
+                {
+                    var check = FormatAllDiagnostic(root);
+                    checks.Add(root.InstanceGuid, check);
+                    if (check.Kind != FailureKind.None) blocked.Enqueue(root);
+                }
+                var visited = new HashSet<Guid>();
+                while (blocked.TryDequeue(out var root))
+                {
+                    foreach (var id in Descendants(root))
+                    {
+                        if (!visited.Add(id) || !Objects.TryGetValue(id, out var obj) || !SelectionSnapshot.IsNode(obj)) continue;
+                        foreach (var owner in AncestorIds(id))
+                        {
+                            if (!checks.TryGetValue(owner, out var check) || check.Kind != FailureKind.None) continue;
+                            checks[owner] = checks[root.InstanceGuid];
+                            blocked.Enqueue(Groups[owner]);
+                        }
+                    }
+                }
+                return checks;
             }
         }
 

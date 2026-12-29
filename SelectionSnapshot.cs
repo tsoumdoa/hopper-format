@@ -18,6 +18,8 @@ namespace HopperFormat
         internal HierarchySnapshot Hierarchy { get; private set; }
         internal bool ContainsGroups { get; private set; }
         internal string Diagnostic { get; private set; }
+        internal FailureKind Failure { get; private set; }
+        internal GroupMembership.SharedObject Shared { get; private set; }
         internal readonly Dictionary<Guid, IGH_DocumentObject> Objects = new Dictionary<Guid, IGH_DocumentObject>();
         internal readonly List<Guid> CandidateIds = new List<Guid>();
         internal readonly List<string> Skipped = new List<string>();
@@ -98,7 +100,13 @@ namespace HopperFormat
             var targets = selected.Concat(descendants.Where(byId.ContainsKey).OrderBy(id => membership.ObjectOrder[id]).Select(id => byId[id]))
                 .GroupBy(o => o.InstanceGuid).Select(g => g.First()).ToArray();
             capture.CandidateIds.AddRange(targets.Where(o => IsNode(o) || o is GH_Group || descendants.Contains(o.InstanceGuid)).Select(o => o.InstanceGuid));
-            if (selectedGroups.Length > 0) capture.Diagnostic = membership.OwnershipDiagnostic(capture.CandidateIds);
+            if (selectedGroups.Length > 0)
+            {
+                var check = membership.OwnershipDiagnostic(capture.CandidateIds);
+                capture.Diagnostic = check.Message;
+                capture.Failure = check.Kind;
+                capture.Shared = check.Shared;
+            }
             // Refuse group cycles before attempting Grasshopper's recursive group layout.
             if (capture.Diagnostic != null) return capture;
 
@@ -329,7 +337,7 @@ namespace HopperFormat
                 }
                 HierarchyGroup[] forest;
                 try { forest = roots.Select(Build).ToArray(); }
-                catch (InvalidOperationException error) { capture.Diagnostic = error.Message; return capture; }
+                catch (InvalidOperationException error) { capture.Diagnostic = error.Message; capture.Failure = FailureKind.Other; return capture; }
                 var covered = new HashSet<Guid>();
                 for (int i = 0; i < forest.Length; i++) covered.UnionWith(MemberIds(forest[i]));
                 capture.Hierarchy = new HierarchySnapshot { Groups = forest, LooseNodes = nodes.Where(n => !covered.Contains(n.Id)).ToArray(),

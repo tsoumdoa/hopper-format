@@ -17,6 +17,7 @@
     <Compile Include="../../FormatApplier.cs" Link="FormatApplier.cs" />
     <Compile Include="../../GroupMembership.cs" Link="GroupMembership.cs" />
     <Compile Include="../../FormatSession.cs" Link="FormatSession.cs" />
+    <Compile Include="../../FormatDiagnostics.cs" Link="FormatDiagnostics.cs" />
     <Compile Include="../../FeedbackPill.cs" Link="FeedbackPill.cs" />
     <Compile Include="../../Layout/*.cs" Link="Layout/%(Filename)%(Extension)" />
   </ItemGroup>

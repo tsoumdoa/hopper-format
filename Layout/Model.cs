@@ -104,7 +104,11 @@ namespace HopperFormat.Layout
         public Vec2 Pivot { get; set; }
     }
 
-    public enum FailureKind { None, Overlap, Locked, Other }
+    public enum FailureKind
+    {
+        None, Overlap, Locked, Other, MembershipCycle, WireCycle, WireLimit,
+        InvalidGaps, InvalidInput, NoTargets, PivotMismatch, UndoRejected
+    }
 
     public sealed class Result
     {
@@ -123,6 +127,8 @@ namespace HopperFormat.Layout
         // User-facing entries, carried alongside the complete debug log.
         public IReadOnlyList<string> Notices { get; set; } = Array.Empty<string>();
         public int DissolvedCount { get; set; }
+        internal int NoteOverlaps { get; set; }
+        internal bool WireFallback { get; set; }
         public IReadOnlyDictionary<Guid, int> Ranks { get; set; } = new Dictionary<Guid, int>();
         public int CrossingsBefore { get; set; }
         public int CrossingsAfter { get; set; }

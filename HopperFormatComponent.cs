@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
 using Grasshopper.Kernel;
 using HopperFormat.Layout;
@@ -200,7 +201,34 @@ namespace HopperFormat
             {
                 Menu_AppendItem(menu, "Format selection", (_, _) => _session.Run(), _active && SessionEligible);
                 Menu_AppendItem(menu, "Format all groups", (_, _) => _session.RunAll(), _active && SessionEligible);
+                Menu_AppendItem(menu, "Export diagnostics…", (_, _) => ExportDiagnostics(), _session.Diagnostics != null);
             });
+        }
+
+        private void ExportDiagnostics()
+        {
+            var attempt = _session.Diagnostics;
+            if (attempt == null) return;
+            try
+            {
+                var dialog = new Rhino.UI.SaveFileDialog
+                {
+                    Title = "Export HopperFormat diagnostics (codes and counts only)",
+                    DefaultExt = "txt", FileName = "HopperFormat-diagnostics.txt", Filter = "Text files (*.txt)|*.txt"
+                };
+                if (!dialog.ShowSaveDialog()) return;
+                if (!string.Equals(Path.GetExtension(dialog.FileName), ".txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    Rhino.UI.Dialogs.ShowMessage("Choose a .txt file for the diagnostic report.", "HopperFormat");
+                    return;
+                }
+                File.WriteAllText(dialog.FileName, attempt.Report());
+            }
+            catch (Exception)
+            {
+                // Leave the original attempt intact for a retry, without logging the chosen path.
+                Rhino.UI.Dialogs.ShowMessage("Could not save diagnostics. Try another folder.", "HopperFormat");
+            }
         }
 
         protected override Bitmap Icon => HopperFormatInfo.LoadIcon();

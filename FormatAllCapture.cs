@@ -21,13 +21,19 @@ namespace HopperFormat
                 if (looseObjects.TryGetValue(id, out var obj)) Objects[id] = obj;
         }
 
-        internal static int EligibleCount(GH_Document document)
+        internal static int EligibleCount(GH_Document document, FormatDiagnostics diagnostics = null)
         {
             var membership = new GroupMembership.Index(document);
-            return membership.Roots.Count(g => membership.FormatAllDiagnostic(g) == null);
+            int count = 0;
+            foreach (var check in membership.FormatAllChecks().Values)
+            {
+                diagnostics?.CheckGroup(check.Kind, check.Shared);
+                if (check.Kind == FailureKind.None) count++;
+            }
+            return count;
         }
 
-        internal static FormatAllCapture Capture(GH_Document document, Options options)
+        internal static FormatAllCapture Capture(GH_Document document, Options options, FormatDiagnostics diagnostics = null)
         {
             var capture = new FormatAllCapture();
             var targets = new List<FormatAllTarget>();
@@ -36,6 +42,7 @@ namespace HopperFormat
             capture.Membership = membership;
             var cache = new SelectionSnapshot.CaptureCache();
             var roots = membership.Roots;
+            var checks = membership.FormatAllChecks();
             var grouped = new HashSet<Guid>();
             foreach (var ids in membership.Members.Values)
                 for (int i = 0; i < ids.Length; i++) grouped.Add(ids[i]);
@@ -49,7 +56,9 @@ namespace HopperFormat
             }
             foreach (var root in roots)
             {
-                var reason = membership.FormatAllDiagnostic(root);
+                var check = checks[root.InstanceGuid];
+                diagnostics?.CheckGroup(check.Kind, check.Shared);
+                var reason = check.Message;
                 bool fixedRoot = reason != null;
                 SelectionSnapshot inner = null;
                 if (reason == null)
@@ -71,7 +80,8 @@ namespace HopperFormat
                 else bounds = ObstacleGroup(root, fixedRoot);
                 // Refresh read-only diagnostics after obstacle measurement so their
                 // description matches the target's now-available bounds and member order.
-                if (fixedRoot) reason = membership.FormatAllDiagnostic(root);
+                // A label may have inherited the reason from a different root.
+                if (fixedRoot) reason = membership.FormatAllDiagnostic(root).Message ?? reason;
                 var memberIds = membership.Descendants(root);
                 var physical = memberIds.Where(membership.Objects.ContainsKey).Select(id => membership.Objects[id]).Where(o => !(o is GH_Group) && o.Attributes != null).ToArray();
                 if (!fixedRoot) foreach (var obj in physical) capture.Objects[obj.InstanceGuid] = obj;
@@ -89,11 +99,13 @@ namespace HopperFormat
             {
                 if (reached.Contains(group.InstanceGuid)) continue;
                 var bounds = ObstacleGroup(group);
+                var check = membership.FormatAllDiagnostic(group);
+                diagnostics?.CheckGroup(check.Kind, check.Shared);
                 targets.Add(new FormatAllTarget { Id = group.InstanceGuid, Label = SelectionSnapshot.DescribeGroup(document, group, membership), Bounds = bounds,
                     RigidGroupBoxes = membership.Descendants(group).Concat(new[] { group.InstanceGuid }).Distinct()
                         .Where(membership.Groups.ContainsKey).Select(id => membership.Groups[id]).Where(g => g.Attributes != null)
                         .ToDictionary(g => g.InstanceGuid, g => Bounds(g)),
-                    Fixed = true, SkipReason = membership.FormatAllDiagnostic(group) ?? "No top-level ownership root" });
+                    Fixed = true, SkipReason = check.Message ?? "No top-level ownership root" });
             }
             var groupTags = new Dictionary<Guid, Vec2>(membership.Groups.Count);
             foreach (var pair in membership.Groups)

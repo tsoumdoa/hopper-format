@@ -49,10 +49,8 @@ namespace HopperFormat.Layout
             {
                 if (snapshot != null && snapshot.Groups != null && snapshot.Groups.Count == 0)
                 {
-                    var result = LayoutSolver.Solve(new Snapshot { Nodes = snapshot.LooseNodes, Edges = snapshot.Edges,
+                    return LayoutSolver.Solve(new Snapshot { Nodes = snapshot.LooseNodes, Edges = snapshot.Edges,
                         Inbound = snapshot.Inbound, Outbound = snapshot.Outbound, Options = snapshot.Options });
-                    if (!result.Success) result.FailureKind = FailureKind.Other;
-                    return result;
                 }
                 return new Run(snapshot).Solve();
             }
@@ -88,6 +86,7 @@ namespace HopperFormat.Layout
             private readonly Dictionary<Guid, Box> originalBoxes = new Dictionary<Guid, Box>();
             private readonly Dictionary<Guid, Box> origContentBoxes = new Dictionary<Guid, Box>();
             private readonly Dictionary<Guid, bool> labelGroupCache = new Dictionary<Guid, bool>();
+            private readonly HashSet<Guid> taggedSubtrees = new HashSet<Guid>();
             private readonly Dictionary<Guid, bool> seeThroughCache = new Dictionary<Guid, bool>();
             private readonly Dictionary<Guid, Guid[]> physicalIdsCache = new Dictionary<Guid, Guid[]>();
             private readonly Dictionary<Guid, HierarchyGroup[]> measurableChildrenCache = new Dictionary<Guid, HierarchyGroup[]>();
@@ -101,7 +100,7 @@ namespace HopperFormat.Layout
             private readonly Dictionary<Guid, int> depths = new Dictionary<Guid, int>();
             private readonly HashSet<Guid> excluded = new HashSet<Guid>();
             private bool unstable;
-            private int rounds;
+            private int rounds, noteOverlaps;
 
             internal Run(HierarchySnapshot snapshot)
             {
@@ -140,6 +139,8 @@ namespace HopperFormat.Layout
                     bool isShared = false;
                     if (paths.Count > 1)
                     {
+                        if (nonNodes.ContainsKey(entry.Key) && !CompatibleNoteOwners(paths))
+                            throw new HierarchyFailure(FailureKind.Overlap, "Overlapping membership for '" + Label(entry.Key) + "'.");
                         for (int i = 0; i < paths.Count; i++)
                             for (int j = i + 1; j < paths.Count; j++)
                             {
@@ -169,7 +170,7 @@ namespace HopperFormat.Layout
                             if (!hasNonNode && nonNodes.ContainsKey(id)) hasNonNode = true;
                             if (!hasShared && sharedObj[id]) hasShared = true;
                         }
-                        seeThroughCache[g.Id] = (!hasNonNode && (g.TagSize.X <= 0 || g.TagSize.Y <= 0)) || hasShared;
+                        seeThroughCache[g.Id] = (!hasNonNode && !taggedSubtrees.Contains(g.Id)) || hasShared;
                     }
 
                     // Cache measurable children and direct physical ids.
@@ -205,7 +206,8 @@ namespace HopperFormat.Layout
                 // Validate the original port-level DAG before contraction.
                 var flat = new Snapshot { Nodes = nodes.Values.ToArray(), Edges = snapshot.Edges,
                     Inbound = snapshot.Inbound, Outbound = snapshot.Outbound, Options = snapshot.Options };
-                if (!Graph.TryCreate(flat, out _, out var diagnostic, computeTopological: false)) throw new InvalidOperationException(diagnostic);
+                if (!Graph.TryCreate(flat, out _, out var diagnostic, out var failure, computeTopological: false))
+                    throw new HierarchyFailure(failure, diagnostic);
 
                 // Index edges and external wires once by endpoint node.
                 for (int i = 0; i < snapshot.Edges.Count; i++)
@@ -248,14 +250,44 @@ namespace HopperFormat.Layout
                 return true;
             }
 
+            private bool CompatibleNoteOwners(List<Guid[]> paths)
+            {
+                // A note in a label follows its node. Every other owner must
+                // contain that node or be a child of a label on the same node.
+                Guid? anchor = null;
+                var labelChildren = new HashSet<Guid>();
+                foreach (var path in paths)
+                {
+                    bool inLabel = false;
+                    foreach (var id in path)
+                    {
+                        if (inLabel) { labelChildren.Add(id); continue; }
+                        if (!labelGroupCache[id]) continue;
+                        var node = SingleNodeId(groups[id]);
+                        if (anchor.HasValue && anchor.Value != node) return false;
+                        anchor = node;
+                        inLabel = true;
+                    }
+                }
+                if (!anchor.HasValue) return true;
+                foreach (var path in paths)
+                    foreach (var id in path)
+                        if (!labelChildren.Contains(id) && !members[id].Contains(anchor.Value)) return false;
+                return true;
+            }
+
             private bool NonLabelPrefixCompatible(Guid[] a, Guid[] b)
             {
+                // For a shared child, compare the paths to its parents. The
+                // child itself cannot be an independent owner of its contents.
+                int endA = a.Length, endB = b.Length;
+                while (endA > 0 && endB > 0 && a[endA - 1] == b[endB - 1]) { endA--; endB--; }
                 int ia = 0, ib = 0;
                 while (true)
                 {
-                    while (ia < a.Length && labelGroupCache[a[ia]]) ia++;
-                    while (ib < b.Length && labelGroupCache[b[ib]]) ib++;
-                    if (ia >= a.Length || ib >= b.Length) return true;
+                    while (ia < endA && labelGroupCache[a[ia]]) ia++;
+                    while (ib < endB && labelGroupCache[b[ib]]) ib++;
+                    if (ia >= endA || ib >= endB) return true;
                     if (a[ia] != b[ib]) return false;
                     ia++; ib++;
                 }
@@ -284,6 +316,21 @@ namespace HopperFormat.Layout
                     if (group.NonNodes[i] == null) throw new InvalidOperationException(group.Label + ": invalid members.");
                 for (int i = 0; i < path.Length; i++)
                     if (path[i] == group.Id) throw new InvalidOperationException(group.Label + ": group membership cycle.");
+                var next = new Guid[path.Length + 1];
+                Array.Copy(path, next, path.Length);
+                next[path.Length] = group.Id;
+                // Capture reuses a label or note group when two parents reference it.
+                // Register the full path to each direct member on every visit.
+                // Flattening the shared subtree here loses the common suffix.
+                if (groups.TryGetValue(group.Id, out var previous) && ReferenceEquals(previous, group)
+                    && members.TryGetValue(group.Id, out var shared) && shared.Count(nodes.ContainsKey) <= 1)
+                {
+                    foreach (var node in group.Nodes)
+                        if (!excluded.Contains(node.Id)) Own(node.Id, next);
+                    foreach (var note in group.NonNodes) Own(note.Id, next);
+                    foreach (var child in group.Children) Collect(child, next);
+                    return shared;
+                }
                 if (groups.ContainsKey(group.Id) || nodes.ContainsKey(group.Id) || nonNodes.ContainsKey(group.Id))
                     throw new InvalidOperationException(group.Label + ": duplicate group identifier.");
                 if (group.Locked) throw new HierarchyFailure(FailureKind.Locked, group.Label + ": Selection belongs to locked group.");
@@ -298,9 +345,6 @@ namespace HopperFormat.Layout
                     throw new InvalidOperationException(group.Label + ": invalid tag size.");
                 groups.Add(group.Id, group);
                 depths.Add(group.Id, path.Length);
-                var next = new Guid[path.Length + 1];
-                Array.Copy(path, next, path.Length);
-                next[path.Length] = group.Id;
                 var ids = new HashSet<Guid>();
                 foreach (var n in group.Nodes.OrderBy(n => n == null ? Guid.Empty : n.Id))
                 {
@@ -315,6 +359,8 @@ namespace HopperFormat.Layout
                     ids.Add(item.Id); Own(item.Id, next);
                 }
                 foreach (var child in group.Children.OrderBy(g => g.Id)) ids.UnionWith(Collect(child, next));
+                if (ids.Count > 0 && ((group.TagSize.X > 0 && group.TagSize.Y > 0) || group.Children.Any(c => taggedSubtrees.Contains(c.Id))))
+                    taggedSubtrees.Add(group.Id);
                 members.Add(group.Id, ids);
                 return ids;
             }
@@ -544,7 +590,21 @@ namespace HopperFormat.Layout
                     Unit previous = null;
                     for (int j = 0; j < result.Count; j++)
                         if (result[j].Members.Contains(unit.Node.Id)) { previous = result[j]; break; }
-                    if (previous != null) { previous.Members.UnionWith(unit.Members); continue; }
+                    if (previous != null)
+                    {
+                        // The owner has already laid out the shared node. Apply
+                        // that inner displacement to the label's own notes once.
+                        if (unit.Members.Count > 1 && nodes.TryGetValue(unit.Node.Id, out var node))
+                        {
+                            var top = tops[node.Id];
+                            foreach (var id in unit.Members)
+                                if (nonNodes.TryGetValue(id, out var note) && !previous.Members.Contains(id))
+                                    tops[id] = new Vec2(note.Bounds.X + LayoutSolver.Round(top.X - node.CurrentTop.X),
+                                        note.Bounds.Y + LayoutSolver.Round(top.Y - node.CurrentTop.Y));
+                        }
+                        previous.Members.UnionWith(unit.Members);
+                        continue;
+                    }
                     unit.Members = new HashSet<Guid>(unit.Members);
                     result.Add(unit);
                 }
@@ -629,7 +689,7 @@ namespace HopperFormat.Layout
                     GroupBoxes = new SortedDictionary<Guid, Box>(boxes),
                     GroupFootprints = footprints,
                     Log = log.ToArray(), Notices = notices.ToArray(),
-                    DissolvedCount = dissolved.Count, Unstable = unstable, Rounds = rounds,
+                    DissolvedCount = dissolved.Count, NoteOverlaps = noteOverlaps, Unstable = unstable, Rounds = rounds,
                     Anchor = anchor };
             }
             private Guid SingleNodeId(HierarchyGroup g)
@@ -639,6 +699,9 @@ namespace HopperFormat.Layout
             }
             private void SolveGroup(HierarchyGroup g)
             {
+                // A shared label follows the owner's solve. Laying out its
+                // note-only children here could move the same node twice.
+                if (SeeThrough(g) && members[g.Id].Count > 1) { RefreshBox(g); return; }
                 var children = RealChildren(g);
                 var direct = DirectIds(g, children);
                 // Measure before the children grow, excluding notes and see-through label boxes.
@@ -743,6 +806,7 @@ namespace HopperFormat.Layout
                             if (n.Right > note.X + 1e-7 && note.Right > n.X + 1e-7 &&
                                 n.Bottom > note.Y + 1e-7 && note.Bottom > n.Y + 1e-7)
                             {
+                                noteOverlaps++;
                                 log.Add("Note '" + nonNodes[id].Label + "' overlaps formatted nodes in " + g.Label);
                                 break;
                             }
@@ -793,7 +857,7 @@ namespace HopperFormat.Layout
                     var only = nodes[minNodeId];
                     bool hasNonNode = false;
                     foreach (var k in m) if (nonNodes.ContainsKey(k)) { hasNonNode = true; break; }
-                    u.Node.NodeGaps = !hasNonNode && g.TagSize.X > 0 && g.TagSize.Y > 0;
+                    u.Node.NodeGaps = !hasNonNode && taggedSubtrees.Contains(g.Id);
                     u.Node.ParamRole = only.Kind == NodeKind.Param;
                     u.Node.AlignRight = tops[only.Id].X + only.Width - b.X;
                 }
@@ -955,7 +1019,7 @@ namespace HopperFormat.Layout
                 var level = new Snapshot { Nodes = levelNodes, Edges = edges,
                     Inbound = inbound, Outbound = outbound, Options = snapshot.Options };
                 var result = LayoutSolver.Solve(level);
-                if (!result.Success) throw new InvalidOperationException(label + ": contracted graph: " + result.Diagnostic);
+                if (!result.Success) throw new HierarchyFailure(result.FailureKind, label + ": contracted graph: " + result.Diagnostic);
                 unstable |= result.Unstable; rounds = Math.Max(rounds, result.Rounds);
                 for (int i = 0; i < result.Log.Count; i++) log.Add(label + ": " + result.Log[i]);
                 for (int i = 0; i < result.Notices.Count; i++) notices.Add(label + ": " + result.Notices[i]);

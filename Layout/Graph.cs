@@ -43,8 +43,12 @@ namespace HopperFormat.Layout
         private static string MessageLabel(Node node) => node.Kind == NodeKind.Group ? node.Label : "'" + node.Label + "'";
         private static bool Finite(Vec2 value) { return Finite(value.X) && Finite(value.Y); }
 
-        internal static bool TryCreate(Snapshot snapshot, out Graph graph, out string diagnostic, bool computeTopological = true)
+        internal static bool TryCreate(Snapshot snapshot, out Graph graph, out string diagnostic, bool computeTopological = true) =>
+            TryCreate(snapshot, out graph, out diagnostic, out _, computeTopological);
+
+        internal static bool TryCreate(Snapshot snapshot, out Graph graph, out string diagnostic, out FailureKind failure, bool computeTopological = true)
         {
+            failure = FailureKind.InvalidInput;
             graph = null;
             diagnostic = string.Empty;
             if (snapshot == null || snapshot.Nodes == null || snapshot.Edges == null ||
@@ -88,7 +92,10 @@ namespace HopperFormat.Layout
                 !Finite(options.GroupGapX) || !Finite(options.GroupGapY) ||
                 options.GroupGapX < 0 || options.GroupGapY < 0 ||
                 options.GapX < 0 || options.GapY < 0 || options.StackGap < 0)
+            {
+                failure = FailureKind.InvalidGaps;
                 return Fail("Gaps must be finite and non-negative.", out diagnostic);
+            }
             for (int i = 0; i < nodeCount; i++)
             {
                 var node = nodes[i];
@@ -185,9 +192,14 @@ namespace HopperFormat.Layout
                 OutsideXNodes = outsideXNodes
             };
             g.BuildAdjacency(computeTopological);
-            if (edgeCount > 0 && !g.ValidateAcyclic(out diagnostic)) return false;
+            if (edgeCount > 0 && !g.ValidateAcyclic(out diagnostic))
+            {
+                failure = FailureKind.WireCycle;
+                return false;
+            }
             if (computeTopological) g.BuildTopologicalOrder();
             graph = g;
+            failure = FailureKind.None;
             return true;
         }
 

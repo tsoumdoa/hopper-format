@@ -123,7 +123,23 @@ internal static class FormatAllWireTests
                 Assert(shifts[Id(1)] == 4 && shifts[Id(size)] == 9, "incorrect shifts at size " + size);
             }
         });
+        Check("Format all falls back when two wired groups cannot keep preferred wire clearance", () => {
+            var left = Group(2, Node(200, 0, 0), Node(201, 112, 0));
+            var right = Group(1, Node(100, 242, 0), Node(101, 349, 0));
+            var loose = new[] {
+                new NonNodeMember { Id = Id(300), Bounds = new Box(12,-120,80,40) },
+                new NonNodeMember { Id = Id(301), Bounds = new Box(449,-120,80,40) } };
+            var s = new FormatAllSnapshot { Targets = new[] { left, right }, LooseObjects = loose,
+                Obstacles = loose.Select(n => n.Bounds).ToArray() };
+            s.Wires = new[] { Wire(s, Id(100), Id(101)), Wire(s, Id(200), Id(201)),
+                Wire(s, Id(300), Id(201)), Wire(s, Id(101), Id(301)), Wire(s, Id(300), Id(301)) };
+            var r = Verify(s, "infeasible wire clearance");
+            Assert(r.WireFallback && r.Moves.Count == 2 && BackwardWires.Count(s.Wires, Dx(s,r)).Created == 0, "unexpected fallback");
+        });
         Check("Horizontal constraints: exact L1 optima and hard-cycle infeasibility", () => {
+            Assert(HorizontalConstraints.Solve(new[] { Id(1), Id(2) }, new[] {
+                new HorizontalConstraints.Bound(Guid.Empty, Id(2), 2), new HorizontalConstraints.Bound(Id(1), Guid.Empty, 3),
+                new HorizontalConstraints.Bound(Id(2), Id(1), -2) }) == null, "objective edges hid a hard cycle");
             Assert(HorizontalConstraints.Solve(new[] { Id(1), Id(2) }, new[] {
                 new HorizontalConstraints.Bound(Id(1), Id(2), 1), new HorizontalConstraints.Bound(Id(2), Id(1), 1) }) == null, "hard cycle admitted");
             Assert(HorizontalConstraints.Solve(new[] { Id(1), Id(2) }, new[] {

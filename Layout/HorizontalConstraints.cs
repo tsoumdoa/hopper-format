@@ -95,13 +95,30 @@ namespace HopperFormat.Layout
                 Array.Sort(pairs);
                 foreach (var pair in pairs) Add(pair.From, pair.To, -sparse[pair], infinite);
             }
+            // Check feasibility before adding the finite movement costs. Otherwise
+            // a cycle through an objective edge can keep masking an infeasible
+            // hard cycle, and cancellation never reaches the fallback in GroupTidy.
+            var distance = new double[n];
+            for (int pass = 0; pass < n; pass++)
+            {
+                bool changed = false;
+                for (int a = 0; a < arcCount; a += 2) // forward bounds only
+                {
+                    ref readonly var edge = ref arcs[a];
+                    double candidate = distance[edge.From] + edge.Cost;
+                    if (distance[edge.To] <= candidate) continue;
+                    distance[edge.To] = candidate;
+                    changed = true;
+                }
+                if (!changed) break;
+                if (pass == n - 1) return null;
+            }
             for (int i = 1; i < n; i++)
             {
                 Add(0, i, 0, 1);
                 Add(i, 0, 0, 1);
             }
 
-            var distance = new double[n];
             var previous = new int[n];
             var active = new bool[n];
             var nextActive = new bool[n];

@@ -37,6 +37,7 @@ namespace HopperFormat.Layout
         public Result Layout { get; set; } = new Result();
         public int Formatted { get; set; }
         public int Skipped { get; set; }
+        internal FailureKind FirstInnerFailure { get; set; }
     }
 
     // Independent inner solves deliberately exclude a dataflow solve between roots.
@@ -74,7 +75,7 @@ namespace HopperFormat.Layout
                     else
                     {
                         var gList = new List<HierarchyGroup>();
-                        var seenG = new HashSet<Guid>();
+                        var seenG = new Dictionary<Guid, HierarchyGroup>();
                         for (int i = 0; i < target.Hierarchy.Groups.Count; i++)
                             CollectGroups(target.Hierarchy.Groups[i], seenG, gList);
                         groups = gList.ToArray();
@@ -152,18 +153,13 @@ namespace HopperFormat.Layout
                     var tNodes = nodeIds[target.Id];
                     for (int i = 0; i < tNodes.Length; i++) lockedNodes.Add(tNodes[i]);
                 }
-                if (aliases.ContainsKey(target.Id) || nodeIds[target.Id].Length == 1) continue;
+                // Labels on the same node move together. Labels on different
+                // nodes still conflict if they share a note or a child group.
+                var ownerId = aliases.TryGetValue(target.Id, out var resolved) ? resolved : target.Id;
+                foreach (var id in physicalMembers[target.Id].Keys) RecordOwnership(id, ownerId);
                 var groups = targetGroups[target.Id];
-                var seenIds = new HashSet<Guid>();
                 for (int gi = 0; gi < groups.Length; gi++)
-                {
-                    var g = groups[gi];
-                    if (seenIds.Add(g.Id)) RecordOwnership(g.Id, target.Id);
-                    for (int i = 0; i < g.Nodes.Count; i++)
-                        if (seenIds.Add(g.Nodes[i].Id)) RecordOwnership(g.Nodes[i].Id, target.Id);
-                    for (int i = 0; i < g.NonNodes.Count; i++)
-                        if (seenIds.Add(g.NonNodes[i].Id)) RecordOwnership(g.NonNodes[i].Id, target.Id);
-                }
+                    RecordOwnership(groups[gi].Id, ownerId);
             }
             void RecordOwnership(Guid objId, Guid targetId)
             {
@@ -233,6 +229,7 @@ namespace HopperFormat.Layout
             else
                 for (int idx = 0; idx < toSolve.Count; idx++) SolveOne(toSolve[idx]);
 
+            var firstInnerFailure = FailureKind.None;
             for (int ti = 0; ti < targetCount; ti++)
             {
                 var target = sortedTargets[ti];
@@ -245,6 +242,9 @@ namespace HopperFormat.Layout
                     || result?.FailureKind == FailureKind.Overlap || result?.FailureKind == FailureKind.Locked;
                 if (reason != null)
                 {
+                    if (firstInnerFailure == FailureKind.None && (!fixedTarget || result?.Success == false))
+                        firstInnerFailure = result != null && result.FailureKind != FailureKind.None
+                            ? result.FailureKind : FailureKind.Other;
                     skipped++;
                     Notice(Skipped(target, reason) + (fixedTarget ? " (fixed)" :
                         Measurable(target.Bounds) ? " (moves rigidly)" : " (no measurable outline)"));
@@ -271,11 +271,11 @@ namespace HopperFormat.Layout
                 {
                     var alias = sortedTargets[ti];
                     if (!aliases.ContainsKey(alias.Id)) continue;
-                    skipped++; Notice(Skipped(alias, "its node belongs to a fixed group") + " (fixed)");
+                    skipped++; Notice(Skipped(alias, alias.SkipReason ?? "its node belongs to a fixed group") + " (fixed)");
                 }
                 Notice("Format all: 0 formatted, " + skipped + " skipped, 0 dissolved");
-                return new FormatAllResult { Skipped = skipped, Layout = new Result {
-                    Diagnostic = "No groups to format", Log = log.ToArray(), Notices = log.ToArray() } };
+                return new FormatAllResult { Skipped = skipped, FirstInnerFailure = firstInnerFailure, Layout = new Result {
+                    FailureKind = FailureKind.NoTargets, Diagnostic = "No groups to format", Log = log.ToArray(), Notices = log.ToArray() } };
             }
 
             var boxes = new Dictionary<Guid, Box>(solved.Count);
@@ -288,6 +288,31 @@ namespace HopperFormat.Layout
                 boxes.Add(s.Target.Id, s.Result.GroupFootprints.TryGetValue(s.Target.Id, out var footprint)
                     ? footprint : Footprint(s.Target, s.Result.GroupBoxes));
                 alignmentBoxes.Add(s.Target.Id, s.Result.GroupBoxes[s.Target.Id]);
+            }
+            // A shared label moves with its node after the inner solve. Reserve
+            // the translated tag and notes before tidy, keeping raw snap edges.
+            if (aliases.Count > 0)
+            {
+                var byOwner = solved.ToDictionary(s => s.Target.Id, s => s.Result);
+                foreach (var alias in sortedTargets)
+                {
+                    if (!aliases.TryGetValue(alias.Id, out var ownerId)) continue;
+                    var node = physicalMembers[alias.Id][nodeIds[alias.Id][0]];
+                    if (!byOwner.TryGetValue(ownerId, out var owner) || !owner.Tops.TryGetValue(node.Id, out var top))
+                    {
+                        var obstacle = Footprint(alias, GetOriginalBoxes(alias));
+                        if (Measurable(obstacle)) obstacles.Add(obstacle);
+                        continue;
+                    }
+                    var delta = new Vec2(LayoutSolver.Round(top.X - node.Bounds.X), LayoutSolver.Round(top.Y - node.Bounds.Y));
+                    // Exclusive notes translate with the label. A note also in
+                    // the owner may have moved independently during its solve.
+                    if (alias.Hierarchy != null && physicalMembers[alias.Id].Keys.Any(id => id != node.Id && owner.Tops.ContainsKey(id)))
+                        originalBoxes[alias.Id] = MeasureBoxes(alias, owner.Tops, delta);
+                    var footprint = Footprint(alias, GetOriginalBoxes(alias));
+                    if (Measurable(footprint))
+                        boxes[ownerId] = GroupFootprint.Union(boxes[ownerId], Translate(footprint, delta.X, delta.Y));
+                }
             }
             // Preserve the existing geometric fixed point, including an ordinary
             // tidy result retained when rigid wire constraints were infeasible.
@@ -321,7 +346,8 @@ namespace HopperFormat.Layout
                 solvedPairs, physicalMembers, boxes, obstacles, aliases, nodeIds, alignmentBoxes);
             var wirePlan = Plan(!fixedPoint);
             var tidy = GroupTidy.Solve(wirePlan.Boxes, wirePlan.Obstacles, snapshot.Options, wirePlan, wirePlan.AlignmentBoxes);
-            if (!tidy.Success && wirePlan.HasBounds)
+            bool fallback = !tidy.Success && wirePlan.HasBounds;
+            if (fallback)
             {
                 // This subset changes only rigid group placement, not inner gaps.
                 // Keep the exact old result when those rigid constraints conflict.
@@ -331,18 +357,19 @@ namespace HopperFormat.Layout
                 tidy = ordinary ?? GroupTidy.Solve(boxes, obstacles, snapshot.Options, null, alignmentBoxes);
                 Notice("Wire-aware tidy: conflicting rigid bounds; kept ordinary tidy (satellites fixed).");
             }
-            if (!tidy.Success) return new FormatAllResult { Skipped = skipped, Layout = tidy };
+            if (!tidy.Success) return new FormatAllResult { Skipped = skipped, FirstInnerFailure = firstInnerFailure, Layout = tidy };
             log.AddRange(tidy.Log);
             notices.AddRange(tidy.Notices);
             var tops = new SortedDictionary<Guid, Vec2>();
             var groupBoxes = new SortedDictionary<Guid, Box>();
             var moves = new SortedDictionary<Guid, Move>();
-            int dissolved = 0;
+            int dissolved = 0, noteOverlaps = 0;
             bool anyUnstable = tidy.Unstable;
             for (int si = 0; si < solved.Count; si++)
             {
                 var item = solved[si];
                 dissolved += item.Result.DissolvedCount;
+                noteOverlaps += item.Result.NoteOverlaps;
                 anyUnstable |= item.Result.Unstable;
                 var before = wirePlan.Boxes[item.Target.Id]; var after = tidy.GroupBoxes[item.Target.Id];
                 double dx = after.X - before.X, dy = after.Y - before.Y;
@@ -390,7 +417,7 @@ namespace HopperFormat.Layout
                     if (!aliases.ContainsKey(alias.Id)) continue;
                     var node = physicalMembers[alias.Id][nodeIds[alias.Id][0]];
                     if (!tops.TryGetValue(node.Id, out var top))
-                    { skipped++; Notice(Skipped(alias, "its node belongs to a fixed group") + " (fixed)"); continue; }
+                    { skipped++; Notice(Skipped(alias, alias.SkipReason ?? "its node belongs to a fixed group") + " (fixed)"); continue; }
                     if (alias.SkipReason == null) formatted++;
                     else { skipped++; Notice(Skipped(alias, alias.SkipReason) + " (moves rigidly with its node)"); }
                     double dx = LayoutSolver.Round(top.X - node.Bounds.X), dy = LayoutSolver.Round(top.Y - node.Bounds.Y);
@@ -413,15 +440,16 @@ namespace HopperFormat.Layout
             Notice("Format all: " + formatted + " formatted, " + skipped + " skipped, " + dissolved + " dissolved");
             var moveArr = new Move[moves.Count];
             moves.Values.CopyTo(moveArr, 0);
-            return new FormatAllResult { Formatted = formatted, Skipped = skipped, Layout = new Result {
+            return new FormatAllResult { Formatted = formatted, Skipped = skipped, FirstInnerFailure = firstInnerFailure, Layout = new Result {
                 Success = true, Tops = tops, GroupBoxes = groupBoxes, Moves = moveArr,
                 Rounds = tidy.Rounds, Unstable = anyUnstable, Log = log.ToArray(),
+                NoteOverlaps = noteOverlaps, WireFallback = fallback || tidy.WireFallback,
                 Notices = notices.ToArray(), DissolvedCount = dissolved } };
 
             Dictionary<Guid, Box> GetOriginalBoxes(FormatAllTarget target)
             {
                 if (!originalBoxes.TryGetValue(target.Id, out var ob))
-                    originalBoxes[target.Id] = ob = OriginalBoxes(target);
+                    originalBoxes[target.Id] = ob = MeasureBoxes(target);
                 return ob;
             }
 
@@ -479,9 +507,11 @@ namespace HopperFormat.Layout
             }
             return result;
         }
-        private static Dictionary<Guid, Box> OriginalBoxes(FormatAllTarget target)
+        // Keep boxes in the original node frame for the final rigid translation.
+        private static Dictionary<Guid, Box> MeasureBoxes(FormatAllTarget target,
+            IReadOnlyDictionary<Guid, Vec2> ownerTops = null, Vec2 nodeDelta = default)
         {
-            var boxes = new Dictionary<Guid, Box>(target.RigidGroupBoxes);
+            var boxes = ownerTops == null ? new Dictionary<Guid, Box>(target.RigidGroupBoxes) : new Dictionary<Guid, Box>();
             if (target.Hierarchy != null)
             {
                 var contentCache = new Dictionary<Guid, Box?>();
@@ -506,7 +536,14 @@ namespace HopperFormat.Layout
                         var n = g.Nodes[i];
                         Include(new Box(n.CurrentTop.X, n.CurrentTop.Y, n.Width, n.Height));
                     }
-                    for (int i = 0; i < g.NonNodes.Count; i++) Include(g.NonNodes[i].Bounds);
+                    for (int i = 0; i < g.NonNodes.Count; i++)
+                    {
+                        var note = g.NonNodes[i];
+                        var b = note.Bounds;
+                        if (ownerTops != null && ownerTops.TryGetValue(note.Id, out var top))
+                            b = new Box(top.X - nodeDelta.X, top.Y - nodeDelta.Y, b.Width, b.Height);
+                        Include(b);
+                    }
                     for (int i = 0; i < g.Children.Count; i++)
                     {
                         var cb = AsMember(g.Children[i]);
@@ -533,14 +570,22 @@ namespace HopperFormat.Layout
                 }
                 for (int i = 0; i < target.Hierarchy.Groups.Count; i++) Measure(target.Hierarchy.Groups[i]);
             }
-            if (target.Bounds.Width > 0 && target.Bounds.Height > 0) boxes[target.Id] = target.Bounds;
+            if (ownerTops == null && target.Bounds.Width > 0 && target.Bounds.Height > 0) boxes[target.Id] = target.Bounds;
             return boxes;
         }
-        private static void CollectGroups(HierarchyGroup g, HashSet<Guid> seen, List<HierarchyGroup> output)
+        private static void CollectGroups(HierarchyGroup g, Dictionary<Guid, HierarchyGroup> seen, List<HierarchyGroup> output)
         {
-            if (g == null || !seen.Add(g.Id)) throw new InvalidOperationException("Invalid or cyclic hierarchy group.");
+            // A completed child can occur under more than one parent. The inner
+            // solver checks ownership. A reference to an active ancestor is a cycle.
+            if (g == null) throw new InvalidOperationException("Invalid or cyclic hierarchy group.");
+            if (!seen.TryAdd(g.Id, null))
+            {
+                if (ReferenceEquals(seen[g.Id], g)) return;
+                throw new InvalidOperationException("Invalid or cyclic hierarchy group.");
+            }
             output.Add(g);
             for (int i = 0; i < g.Children.Count; i++) CollectGroups(g.Children[i], seen, output);
+            seen[g.Id] = g;
         }
         internal static bool Measurable(Box b) => Graph.Finite(b.X) && Graph.Finite(b.Y) && Graph.Finite(b.Width) && Graph.Finite(b.Height)
             && Graph.Finite(b.Right) && Graph.Finite(b.Bottom) && b.Width > 0 && b.Height > 0;
@@ -598,7 +643,7 @@ namespace HopperFormat.Layout
             double SnapY(Guid id, double y) => originals[id].Y + LayoutSolver.Round(y - originals[id].Y);
             double GapX(Guid id, double x) => originals[id].X + Math.Ceiling(x - originals[id].X - Epsilon);
             double GapY(Guid id, double y) => originals[id].Y + Math.Ceiling(y - originals[id].Y - Epsilon);
-            bool changed = false;
+            bool changed = false, relaxedClearance = false;
             int rounds = 0;
             bool constrained = wires != null && wires.HasBounds;
             var orderY = new Guid[count];
@@ -703,7 +748,12 @@ namespace HopperFormat.Layout
                         }
                         return HorizontalConstraints.Solve(keys, bounds);
                     }
-                    var shifts = Horizontal(true) ?? Horizontal(false);
+                    var shifts = Horizontal(true);
+                    if (shifts == null)
+                    {
+                        relaxedClearance = true;
+                        shifts = Horizontal(false);
+                    }
                     if (shifts == null) return new Result { Diagnostic = "Wire-aware tidy has no rigid horizontal placement." };
                     for (int i = 0; i < count; i++)
                     {
@@ -826,7 +876,7 @@ namespace HopperFormat.Layout
             var finalBoxes = new SortedDictionary<Guid, Box>();
             foreach (var p in boxes) finalBoxes.Add(p.Key, Footprint(p.Key, p.Value));
             return new Result { Success = true, GroupBoxes = finalBoxes, Rounds = rounds,
-                Unstable = changed, Log = notices, Notices = notices };
+                Unstable = changed, WireFallback = relaxedClearance, Log = notices, Notices = notices };
         }
 
         private static bool Overlap(double a, double ar, double b, double br) => ar > b + Epsilon && br > a + Epsilon;

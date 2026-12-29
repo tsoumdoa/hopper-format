@@ -45,6 +45,17 @@ internal static class HostAdapterTests
             Assert(!FormatApplier.Apply(document, moves, objects, out var status) && status.Contains("injected layout failure"), "layout exception escaped apply");
             Assert(document.UndoUtil.Records.Count == 0 && objects.All(pair => pair.Value.Attributes.Pivot == before[pair.Key]), "exception left objects moved");
         });
+        Check("Restore failure diagnostics omit unknown move count and host errors", () =>
+        {
+            var (document, objects, moves) = ApplyFixture();
+            var report = new FormatDiagnostics(FormatCommand.Selection) { Stage = FormatStage.Apply };
+            objects[moves[1].Id].Attributes.OnLayout = () => throw new InvalidOperationException("PRIVATE");
+            Assert(!FormatApplier.Apply(document, moves, objects, out var status, diagnostics: report)
+                && status.Contains("restore failed"), "restore failure missed");
+            var text = report.Report();
+            Assert(text.Contains("Outcome=RestoreFailed") && !text.Contains("AppliedMoves") && !text.Contains("PRIVATE"),
+                "incorrect move count or leaked error");
+        });
         Check("Rejected undo recording rolls pivots back", () =>
         {
             var (document, objects, moves) = ApplyFixture();

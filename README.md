@@ -62,10 +62,12 @@ uses the ordinary layout rules and its label follows. A single-node group that a
 holds a scribble or markup is not see-through: it moves as one block, and its full
 visible box, scribble text included, keeps clear of its neighbours. Its node keeps
 its usual column and lines up with the other nodes there, so a labelled output
-param still sits in the last column alongside unlabelled ones. Overlapping membership between
-unrelated multi-node groups refuses the run and names the object; overlap with a
-label group is allowed. Nested children whose wires leave and re-enter them are
-laid out with their parent and logged. Empty nested groups are ignored, and nodes
+param still sits in the last column alongside unlabelled ones. Unrelated multi-node
+groups that share an object block the run. A label can share its node with another
+group. Labels attached to different nodes cannot share a note or a note-only
+subgroup, since each would move it to a different place. Nested children whose
+wires leave and re-enter them are laid out with their parent and logged.
+Empty nested groups are ignored, and nodes
 with empty bounds are excluded and reported. A selected **[lock]** group,
 a node inside one, or a locked descendant blocks formatting without moving anything.
 
@@ -75,10 +77,10 @@ Rhino 8 draws a named group's name as a tag above its box. Formatting keeps that
 clear: gaps above a named group are measured from the top of its tag, and a tag wider
 than its group gets the same sideways clearance as the box. Groups still line up by
 their box edges, so a named group next to an unnamed one keeps its box top level with
-the other. A named single-node group is no longer see-through: it reserves its box and
-tag but keeps its node's role and the ordinary node gaps, so a stack of named labels
-sits one node gap (16 units) apart, measured from each tag. Next to a real group the
-group gaps apply. Unnamed label groups are unchanged.
+the other. A named single-node group reserves its box and tag, even inside an
+unnamed wrapper. It keeps its node's role and the ordinary node gaps. A stack of
+named labels sits one node gap (16 units) apart, measured from each tag.
+Next to a real group the group gaps apply.
 
 ## Format all
 
@@ -90,20 +92,22 @@ and larger gaps stay. Only neighbours in the same snapped row can push right.
 All other collisions push the whole row down with clearance, including growth
 into objects below it. Column snapping keeps vertical stacks left-aligned.
 Name tags count as part of a group's box for clearance, but not for snapping.
+When a separate label follows a group's node, its tag and notes also count toward
+that group's clearance.
 Groups also shift sideways so wires to other groups and to loose objects keep
 running left to right. A loose object wired to exactly one group moves along with
 that group; every other ungrouped object stays where it is.
 
 Groups whose inner formatting fails are reported in Log and still move as rigid
-boxes, with their contents untouched. Only locked groups, groups with real
-multi-node ownership conflicts, and other ungrouped objects (including nodes, notes,
-markup and HopperFormat itself) are fixed obstacles. Nested contraction cycles
-dissolve instead of skipping their roots. Log includes skipped and dissolved counts.
-The component's
-**Format all groups** menu item runs the same action whatever is selected. F passes through when the document has no unlocked top-level group; the pill says
-`No groups to format`, preserving the last run's outputs. In the rare case where
-every unlocked top-level group turns out to be unformattable, the first tap is
-consumed and the pill says `No groups to format`. One Undo restores the entire format-all run.
+boxes, with their contents untouched. Only locked groups, groups with conflicting
+ownership, and other ungrouped objects (including nodes, notes, markup and
+HopperFormat itself) are fixed obstacles. Nested contraction cycles dissolve
+instead of skipping their roots. Log includes skipped and dissolved counts.
+The component's **Format all groups** menu item runs the same action whatever
+is selected. F passes through when the document has no unlocked top-level group.
+If every unlocked group fails the membership check, the first tap is consumed
+and the pill flags overlapping membership when present. One Undo restores the
+entire format-all run.
 
 HopperFormat only moves objects; it never changes group membership. If you also use
 **HopperGroup**, which works out membership from position, it may re-evaluate moved
@@ -135,6 +139,31 @@ Gaps must be finite and non-negative; invalid values refuse the run with a diagn
 FF is captured only while the canvas is focused and idle, without modifiers or
 mouse buttons. Typing, canvas navigation bindings, and menu shortcuts retain their
 normal behavior. Both F taps are consumed; a held key does not count as two taps.
+
+## Troubleshooting and sharing diagnostics
+
+`Overlapping membership` means the same object belongs to groups that would move
+it independently. Two group outlines can intersect without causing this error.
+For example, put A and B in one group and B and C in another. Selecting even the
+first group alone will flag B. To format the nodes without changing membership,
+select just the components. To format the groups, remove the conflicting
+membership or nest the groups if that matches the intended structure.
+
+With nothing selected, an FF attempt blocked before formatting leaves the previous
+Status, Moves and Log in place. Use **Format all groups** to see the affected
+groups in the local Log. That command can move any eligible groups.
+
+To report a problem without sending the Grasshopper file, reproduce it, then
+right-click the active **Hopper Format** component and choose **Export diagnostics…**.
+Save and review the text file before sharing it. Debug can stay off. The report
+covers the most recent format attempt, including a blocked shortcut, and is kept
+in memory until another attempt or the end of the session. Nothing is uploaded.
+
+The file contains the plugin version, command, stage, outcome and reason codes,
+flags and aggregate counts such as affected groups, wires and moves. It omits
+names, IDs, script contents, parameter values, coordinates, connections, paths,
+exception messages and stack traces. **Keep the ordinary Status and Log private**
+when the definition is confidential. Both can include text from the document.
 
 ## Requirements
 

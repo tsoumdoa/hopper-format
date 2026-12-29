@@ -37,6 +37,37 @@ internal static class FormatAllTests
     {
         int failures = 0;
         void Check(string name, Action test) { try { test(); Console.WriteLine("PASS " + name); } catch (Exception e) { failures++; Console.WriteLine("FAIL " + name + ": " + e.Message); } }
+        Check("Shared label tags clear obstacles and protect fixed labels", () => {
+            var node = TestNode(10, 10, 10);
+            FormatAllTarget Label(int id) => new FormatAllTarget { Id = Id(id), Bounds = new Box(0,0,100,60),
+                Hierarchy = new HierarchySnapshot { Groups = new[] { new HierarchyGroup { Id = Id(id), Nodes = new[] { node },
+                    Padding = new Padding(10,10,10,10) } } } };
+            var owner = Label(1); var label = Label(2);
+            var tag = new Vec2(500,30);
+            var obstacle = new Box(180,-20,80,30);
+            var s = new FormatAllSnapshot { Targets = new[] { owner, label }, Obstacles = new[] { obstacle },
+                GroupTags = new Dictionary<Guid, Vec2> { [label.Id] = tag } };
+            var r = FormatAllSolver.Solve(s);
+            Assert(r.Formatted == 2 && GroupFootprint.IncludeTag(r.Layout.GroupBoxes[label.Id], tag).Y >= obstacle.Bottom + 40,
+                "shared tag overlaps obstacle");
+            Assert(FormatAllSolver.Solve(Reapply(s,r.Layout)).Layout.Moves.Count == 0, "shared tag moved again");
+            label.Fixed = true;
+            var other = new HierarchyGroup { Id = Id(3), Nodes = new[] { TestNode(11,180,-20) } };
+            s.Targets = new[] { owner, label, new FormatAllTarget { Id = other.Id, Bounds = obstacle,
+                Hierarchy = new HierarchySnapshot { Groups = new[] { other } } } };
+            s.Obstacles = Array.Empty<Box>();
+            r = FormatAllSolver.Solve(s);
+            Assert(r.Skipped == 2 && r.Layout.GroupBoxes[other.Id].Y >= label.Bounds.Bottom + 40, "fixed label did not protect its tag");
+        });
+        Check("Shared note owners stay fixed even when the note is on an alias", () => {
+            var a = TestNode(10, 0, 0); var b = TestNode(11, 240, 0);
+            var note = new NonNodeMember { Id = Id(12), Bounds = new Box(120,0,50,20) };
+            FormatAllTarget Target(int id, Node n, params NonNodeMember[] notes) => new FormatAllTarget {
+                Id = Id(id), Bounds = new Box(n.CurrentTop.X,0,80,40),
+                Hierarchy = new HierarchySnapshot { Groups = new[] { new HierarchyGroup { Id = Id(id), Nodes = new[] { n }, NonNodes = notes } } } };
+            var r = FormatAllSolver.Solve(new FormatAllSnapshot { Targets = new[] { Target(1,a), Target(2,a,note), Target(3,b,note) } });
+            Assert(!r.Layout.Success && r.Skipped == 3 && r.Layout.Moves.Count == 0, "shared note drifted");
+        });
         Check("Random format-all recovery: 300 seeds, nested cycles, empty groups, label overlaps and fixed obstacles", () => {
             for (int seed = 0; seed < 300; seed++) {
                 var random = new Random(seed);
