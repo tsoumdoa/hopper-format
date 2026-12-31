@@ -19,7 +19,7 @@ namespace HopperFormat
         internal GroupMembership.SharedObject FirstOverlap;
         internal int Groups, OverlappingGroups, LockedGroups, CyclicGroups;
         internal int? Candidates, Objects, Wires, SkippedGroups, CaptureWarnings;
-        internal int AppliedMoves;
+        internal int AppliedMoves, ResizedPanels;
         internal BackwardWireCounts? Backward;
         private int planned, rounds, dissolved, noteOverlaps;
         private bool unstable, wireFallback, solved;
@@ -104,7 +104,10 @@ namespace HopperFormat
                 Line($"BackwardCreated={counts.Created}");
             }
             if (Outcome != FormatOutcome.RestoreFailed && !(Outcome == FormatOutcome.Error && Stage == FormatStage.Apply))
+            {
                 Line($"AppliedMoves={AppliedMoves}");
+                Line($"ResizedPanels={ResizedPanels}");
+            }
             return text.ToString();
         }
     }

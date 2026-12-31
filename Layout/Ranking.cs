@@ -97,14 +97,6 @@ namespace HopperFormat.Layout
 
             hasOrphans = orphans.Count > 0;
 
-            HashSet<Guid> externalInputs = null;
-            if (graph.Options.ReturnConstraint && graph.Snapshot.Inbound.Count > 0)
-            {
-                var inbound = graph.Snapshot.Inbound;
-                externalInputs = new HashSet<Guid>(inbound.Count);
-                for (int i = 0; i < inbound.Count; i++) externalInputs.Add(inbound[i].Node);
-            }
-
             // Bucket topological order per island in a single O(N) pass.
             var topoByIsland = new List<int>[islands.Count];
             for (int k = 0; k < islands.Count; k++) topoByIsland[k] = new List<int>(islands[k].Count);
@@ -153,10 +145,6 @@ namespace HopperFormat.Layout
                     int idx = order[i];
                     int outS = outStart[idx], outE = outStart[idx + 1];
                     if (outS == outE) continue;
-                    var next = nodes[idx];
-                    if (graph.Returns.Contains(next.Id)) continue;
-                    if (returnConstraint && ParamLike(next) && inStart[idx] == inStart[idx + 1] &&
-                        externalInputs != null && externalInputs.Contains(next.Id)) continue;
                     int minTo = int.MaxValue;
                     for (int e = outS; e < outE; e++)
                     {

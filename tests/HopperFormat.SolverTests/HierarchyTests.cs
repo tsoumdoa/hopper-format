@@ -47,6 +47,38 @@ internal static class HierarchyTests
     { var again = Solve(Applied(s, r)); Assert(again.Moves.Count == 0, "second FF moved " + string.Join(",", again.Moves.Select(m => m.Id + "=" + m.Pivot.X + "," + m.Pivot.Y + " (top delta " + (again.Tops[m.Id].X - r.Tops[m.Id].X) + "," + (again.Tops[m.Id].Y - r.Tops[m.Id].Y) + ")"))); }
     internal static int Run()
     {
+        Check("Nested groups use node gaps and top-level groups use group gaps", () => {
+            var a = G(100, new[] { N(1), N(2, 100) });
+            var b = G(101, new[] { N(3, 400, 300), N(4, 500, 300) });
+            var parent = G(102, Array.Empty<Node>(), a, b);
+            foreach (bool nested in new[] { false, true })
+            foreach (bool horizontal in new[] { false, true }) {
+                var s = new HierarchySnapshot { Groups = nested ? new[] { parent } : new[] { a, b } };
+                if (horizontal) s.Edges = new[] { E(a.Nodes[1], b.Nodes[0]) };
+                void Gap(double expected) {
+                    var r = Solve(s);
+                    var first = r.GroupBoxes[a.Id]; var second = r.GroupBoxes[b.Id];
+                    Near(horizontal ? second.X - first.Right : second.Y - first.Bottom, expected, "group gap");
+                    Stable(s, r);
+                }
+                Gap(nested ? (horizontal ? 24 : 16) : (horizontal ? 36 : 28));
+                s.Options = new Options { GapX = 41, GapY = 27 };
+                Gap(nested ? (horizontal ? 41 : 27) : (horizontal ? 36 : 28));
+            }
+        });
+        Check("A late param with an outside source does not displace the entire group", () => {
+            var chain = Enumerable.Range(0, 6).Select(i => N(i + 1, i * 100, 0, 74)).ToArray();
+            var input = N(7, 420, 100, 74); input.Kind = NodeKind.Param;
+            var s = new HierarchySnapshot {
+                Groups = new[] { G(100, chain.Append(input).ToArray()) },
+                Edges = chain.Zip(chain.Skip(1), (a, b) => E(a, b)).Append(E(input, chain.Last())).ToArray(),
+                Inbound = new[] { new ExternalInbound { Node = input.Id, SourceGripX = 390, SourceGripY = 112 } }
+            };
+            var result = Solve(s);
+            Near(result.Tops[input.Id].X, 410, "outside clearance");
+            Near(result.Tops[chain[0].Id].X, 18, "first component displacement");
+            Stable(s, result);
+        });
         Check("An unnamed wrapper reserves its nested name tag with node spacing", () => {
             var a = N(1); var b = N(2, 0, 200);
             var label = G(100, new[] { b }); label.TagSize = new Vec2(250, 24);

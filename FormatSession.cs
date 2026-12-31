@@ -260,13 +260,16 @@ namespace HopperFormat
                 report.Stage = FormatStage.CheckWires;
                 all?.IncludeSatellites(result);
                 var objects = all?.Objects ?? capture.Objects;
-                var backward = BackwardWireCapture.Count(all?.Snapshot.Wires ?? BackwardWireCapture.Capture(_document), result.Moves, objects);
+                var panelSizes = capture?.PanelSizes;
+                var backward = BackwardWireCapture.Count(all?.Snapshot.Wires ?? BackwardWireCapture.Capture(_document),
+                    result.Moves, objects, panelSizes);
                 report.Stage = FormatStage.Apply;
                 if (FormatApplier.Apply(_document, result.Moves, objects, out var status, formatAll || capture.ContainsGroups,
-                    formatAll, all?.Membership ?? capture.Membership, report))
+                    formatAll, all?.Membership ?? capture.Membership, report, panelSizes))
                 {
                     report.AppliedMoves = LastMoves = result.Moves.Count;
-                    report.Outcome = LastMoves > 0 ? FormatOutcome.Applied : FormatOutcome.NoChanges;
+                    report.ResizedPanels = panelSizes?.Count ?? 0;
+                    report.Outcome = LastMoves > 0 || report.ResizedPanels > 0 ? FormatOutcome.Applied : FormatOutcome.NoChanges;
                     report.Backward = backward;
                     if (report.SkippedGroups > 0) status += $" ({report.SkippedGroups} skipped)";
                     if (result.Unstable) status += " (not fully settled, FF again may adjust)";

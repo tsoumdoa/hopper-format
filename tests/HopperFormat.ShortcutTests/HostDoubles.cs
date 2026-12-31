@@ -4,13 +4,22 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using Grasshopper.Kernel.Undo.Actions;
 
 namespace Grasshopper.Kernel
 {
     internal static class GH_FontServer
     {
         internal static object StandardAdjusted { get; } = new object();
-        internal static Size MeasureString(string text, object font) => new Size(text.Length * 7, 13);
+        internal static int Measurements;
+        internal static Size MeasureString(string text, object font, float width = int.MaxValue)
+        {
+            Measurements++;
+            var lines = text.ReplaceLineEndings("\n").Split('\n');
+            int cell = font is int pixels ? pixels : 7;
+            int rows = lines.Sum(line => Math.Max(1, (int)Math.Ceiling(line.Length * cell / (double)width)));
+            return new Size(lines.Max(line => line.Length) * cell, rows * (cell + 6));
+        }
     }
     internal enum GH_ProcessStep { PreProcess, Process, PostProcess }
     internal enum GH_ParamKind { input, output, floating }
@@ -31,7 +40,7 @@ namespace Grasshopper.Kernel
     }
     internal interface IGH_Component : IGH_DocumentObject { TestParams Params { get; } }
 
-    internal sealed class TestAttributes
+    internal class TestAttributes
     {
         internal IGH_DocumentObject DocObject;
         internal TestAttributes Top;
@@ -142,6 +151,19 @@ namespace Grasshopper.Kernel
     {
         internal string Name;
         internal Dictionary<IGH_DocumentObject, PointF> Before;
+        internal readonly List<GH_LayoutAction> Layouts = new List<GH_LayoutAction>();
+        internal void AddAction(GH_LayoutAction action) => Layouts.Add(action);
+        // Undo runs the actions in reverse order, redo in forward order.
+        internal void Undo() { foreach (var action in Layouts.AsEnumerable().Reverse()) action.Swap(); SwapPivots(); }
+        internal void Redo() { SwapPivots(); foreach (var action in Layouts) action.Swap(); }
+        private void SwapPivots()
+        {
+            foreach (var obj in Before.Keys)
+            {
+                (obj.Attributes.Pivot, Before[obj]) = (Before[obj], obj.Attributes.Pivot);
+                obj.Attributes.PerformLayout();
+            }
+        }
     }
     internal sealed class TestUndo
     {
@@ -164,9 +186,83 @@ namespace Grasshopper.Kernel
     }
 }
 
+namespace Grasshopper.Kernel.Undo.Actions
+{
+    internal sealed class GH_LayoutAction
+    {
+        private readonly IGH_DocumentObject obj;
+        private PointF pivot;
+        private RectangleF bounds;
+        internal GH_LayoutAction(IGH_DocumentObject obj)
+        {
+            this.obj = obj;
+            pivot = obj.Attributes.Pivot;
+            bounds = obj.Attributes.Bounds;
+        }
+        internal void Swap()
+        {
+            var a = obj.Attributes;
+            (a.Pivot, pivot) = (pivot, a.Pivot);
+            (a.Bounds, bounds) = (bounds, a.Bounds);
+            a.PerformLayout();
+        }
+    }
+}
+
+namespace Grasshopper.Kernel.Types
+{
+    internal sealed class GH_String(string value) { internal string Value => value; }
+}
+
+namespace Grasshopper.Kernel.Data
+{
+    internal sealed class GH_Structure<T>
+    {
+        internal readonly List<string> Paths = new List<string>();
+        internal readonly List<List<T>> Branches = new List<List<T>>();
+        internal int PathCount => Paths.Count;
+        internal bool IsEmpty => PathCount == 0;
+    }
+}
+
 namespace Grasshopper.Kernel.Special
 {
-    internal sealed class GH_Panel : Grasshopper.Kernel.TestParam { }
+    internal sealed class GH_PanelAttributes : TestAttributes
+    {
+        internal int MarginLeft, MarginRight, MarginTop;
+        internal Rectangle IndexBounds;
+    }
+
+    internal sealed class GH_Panel : TestParam
+    {
+        internal string UserText = "";
+        internal readonly Data.GH_Structure<Types.GH_String> VolatileData = new();
+        internal readonly GH_PanelProperties Properties = new();
+        internal GH_Panel() { NickName = ""; }
+        public override void CreateAttributes()
+        {
+            Attributes = new GH_PanelAttributes { DocObject = this, Pivot = InitialPivot,
+                Bounds = new RectangleF(InitialPivot, Size), OnLayout = Layout };
+        }
+        internal override void Layout()
+        {
+            var a = (GH_PanelAttributes)Attributes;
+            var b = new RectangleF(a.Pivot, a.Bounds.Size);
+            a.Bounds = RectangleF.FromLTRB((float)Math.Floor(b.Left), (float)Math.Floor(b.Top), (float)Math.Floor(b.Right), (float)Math.Floor(b.Bottom));
+            a.InputGrip = new PointF(a.Bounds.Left, (float)Math.Floor(a.Bounds.Top + a.Bounds.Height / 2));
+            a.OutputGrip = new PointF(a.Bounds.Right, a.InputGrip.Y);
+            int count = VolatileData.Branches.Select(branch => branch.Count).DefaultIfEmpty(1).Max();
+            int index = Properties.DrawIndices && !(SourceCount == 0 && Properties.Multiline)
+                ? GH_FontServer.MeasureString(new string('8', count.ToString().Length), Properties.Font).Width + 5 : 0;
+            a.IndexBounds = new Rectangle(0, 0, index, 0);
+        }
+    }
+
+    internal sealed class GH_PanelProperties
+    {
+        internal object Font = 7;
+        internal bool Multiline = true, Wrap = true, DrawIndices, DrawPaths;
+    }
 
     internal enum GH_GroupBorder { None, Box, Blob, Rectangles }
 

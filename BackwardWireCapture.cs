@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Drawing;
 using Grasshopper.Kernel;
 using HopperFormat.Layout;
 
@@ -12,12 +12,8 @@ namespace HopperFormat
         // input Sources once counts parallel wires separately without double counting
         // wires between two target objects (including different format-all roots).
         // Target membership is independent of movement, including successful no-ops.
-        internal static BackwardWireCounts Count(GH_Document document, IReadOnlyList<Move> moves,
-            IReadOnlyDictionary<Guid, IGH_DocumentObject> objects) =>
-            Count(Capture(document), moves, objects);
-
         internal static BackwardWireCounts Count(IReadOnlyList<WireX> wires, IReadOnlyList<Move> moves,
-            IReadOnlyDictionary<Guid, IGH_DocumentObject> objects)
+            IReadOnlyDictionary<Guid, IGH_DocumentObject> objects, IReadOnlyDictionary<Guid, Size> panelSizes = null)
         {
             var dx = new Dictionary<Guid, double>(moves.Count);
             for (int i = 0; i < moves.Count; i++)
@@ -31,7 +27,14 @@ namespace HopperFormat
                 var w = wires[i];
                 if (objects.ContainsKey(w.From) || objects.ContainsKey(w.To)) relevant.Add(w);
             }
-            return BackwardWires.Count(relevant, dx);
+            Dictionary<Guid, double> widthChanges = null;
+            if (panelSizes?.Count > 0)
+            {
+                widthChanges = new Dictionary<Guid, double>(panelSizes.Count);
+                foreach (var (id, size) in panelSizes)
+                    widthChanges[id] = size.Width - objects[id].Attributes.Bounds.Width;
+            }
+            return BackwardWires.Count(relevant, dx, widthChanges);
         }
 
         // Capture connectivity even when grip geometry is unknown: satellite

@@ -377,9 +377,10 @@ namespace HopperFormat.Layout
             // to an unrelated group: that space is not the label's alone, so it follows
             // its node instead.
             private bool SeeThrough(HierarchyGroup group) => seeThroughCache[group.Id];
-            private Box ObjectBox(Guid id)
+            private Box ObjectBox(Guid id, bool original = false)
             {
                 var t = tops[id];
+                if (original && nodes.TryGetValue(id, out var old) && old.CurrentSize is Vec2 size) return new Box(t.X, t.Y, size.X, size.Y);
                 return nodes.TryGetValue(id, out var n) ? new Box(t.X, t.Y, n.Width, n.Height) :
                     new Box(t.X, t.Y, nonNodes[id].Bounds.Width, nonNodes[id].Bounds.Height);
             }
@@ -405,13 +406,13 @@ namespace HopperFormat.Layout
                 var children = measurableChildrenCache[g.Id];
                 for (int i = 0; i < children.Length; i++) OriginalBox(children[i]);
                 if (members[g.Id].Count == 0) return default;
-                var content = Content(g, originalBoxes, origContentBoxes);
+                var content = Content(g, originalBoxes, origContentBoxes, true);
                 origContentBoxes[g.Id] = content;
                 return originalBoxes[g.Id] = Pad(content, g.Padding);
             }
             // The envelope a group's padding is measured against: its physical
             // members plus each child as its parent sees it.
-            private Box Content(HierarchyGroup g, Dictionary<Guid, Box> source, Dictionary<Guid, Box> contentSource)
+            private Box Content(HierarchyGroup g, Dictionary<Guid, Box> source, Dictionary<Guid, Box> contentSource, bool original = false)
             {
                 var phys = physicalIdsCache[g.Id];
                 var children = measurableChildrenCache[g.Id];
@@ -420,7 +421,7 @@ namespace HopperFormat.Layout
                 double r = double.NegativeInfinity, bot = double.NegativeInfinity;
                 for (int i = 0; i < phys.Length; i++)
                 {
-                    var b = ObjectBox(phys[i]);
+                    var b = ObjectBox(phys[i], original);
                     if (b.X < x) x = b.X;
                     if (b.Y < y) y = b.Y;
                     if (b.Right > r) r = b.Right;
@@ -707,7 +708,7 @@ namespace HopperFormat.Layout
                 // Measure before the children grow, excluding notes and see-through label boxes.
                 var oldUnits = new List<Box>(direct.Count + children.Count);
                 for (int i = 0; i < direct.Count; i++)
-                    if (nodes.ContainsKey(direct[i])) oldUnits.Add(ObjectBox(direct[i]));
+                    if (nodes.ContainsKey(direct[i])) oldUnits.Add(ObjectBox(direct[i], true));
                 for (int i = 0; i < children.Count; i++) oldUnits.Add(originalBoxes[children[i].Id]);
 
                 if (children.Count > 1) children.Sort((a, b) => a.Id.CompareTo(b.Id));
@@ -1017,7 +1018,7 @@ namespace HopperFormat.Layout
                 var levelNodes = new Node[units.Length];
                 for (int i = 0; i < units.Length; i++) levelNodes[i] = units[i].Node;
                 var level = new Snapshot { Nodes = levelNodes, Edges = edges,
-                    Inbound = inbound, Outbound = outbound, Options = snapshot.Options };
+                    Inbound = inbound, Outbound = outbound, Options = scope == null ? snapshot.Options : snapshot.Options.InsideGroup() };
                 var result = LayoutSolver.Solve(level);
                 if (!result.Success) throw new HierarchyFailure(result.FailureKind, label + ": contracted graph: " + result.Diagnostic);
                 unstable |= result.Unstable; rounds = Math.Max(rounds, result.Rounds);

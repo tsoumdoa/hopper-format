@@ -29,7 +29,7 @@ namespace HopperFormat
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
             pManager.AddBooleanParameter("Enabled", "Enabled", "Enable formatting and the FF shortcut.", GH_ParamAccess.item, true);
-            pManager.AddNumberParameter("Gap X", "Gap X", "Horizontal gap between columns in canvas units.", GH_ParamAccess.item, 30);
+            pManager.AddNumberParameter("Gap X", "Gap X", "Horizontal gap between columns in canvas units.", GH_ParamAccess.item, 24);
             pManager.AddNumberParameter("Gap Y", "Gap Y", "Vertical gap between nodes in canvas units.", GH_ParamAccess.item, 16);
             pManager.AddNumberParameter("Stack Gap", "Stack Gap", "Gap between widgets feeding the same consumer.", GH_ParamAccess.item, 6);
             pManager.AddBooleanParameter("Debug", "Debug", "Include solver details in Log. Skipped objects and errors are always reported.", GH_ParamAccess.item, false);
@@ -45,7 +45,7 @@ namespace HopperFormat
         protected override void SolveInstance(IGH_DataAccess DA) => _session.Guard("SolveInstance", () =>
         {
             _outputRefreshPending = false;
-            double gapX = 30, gapY = 16, stackGap = 6;
+            double gapX = 24, gapY = 16, stackGap = 6;
             DA.GetData(0, ref _enabled);
             DA.GetData(1, ref gapX);
             DA.GetData(2, ref gapY);

@@ -88,7 +88,7 @@ internal static class GroupHostTests
             Assert(result.Formatted == 3 && result.Layout.Success, result.Layout.Diagnostic);
             Assert(FormatApplier.Apply(d, result.Layout.Moves, capture.Objects, out var status, true, true), status);
             var again = FormatAllSolver.Solve(FormatAllCapture.Capture(d, new Options()).Snapshot);
-            Assert(other.Attributes.Bounds.Left >= label.Attributes.Bounds.Right + 50
+            Assert(other.Attributes.Bounds.Left >= label.Attributes.Bounds.Right + capture.Snapshot.Options.GroupGapX
                 && note.Attributes.Pivot.X - b.Attributes.Pivot.X == 240, "label hit unrelated group or lost its note");
             Assert(again.Layout.Success && again.Layout.Moves.Count == 0, "label moved again");
         });
@@ -113,7 +113,7 @@ internal static class GroupHostTests
             var next = FormatAllCapture.Capture(d, new Options());
             var actual = label.Attributes.Bounds;
             Assert(actual.X == predicted.X && actual.Width == predicted.Width, "shared note changed the predicted label width");
-            Assert(other.Attributes.Bounds.Left >= GroupFootprint.IncludeTag(predicted, GroupTag.Measure(label)).Right + 50,
+            Assert(other.Attributes.Bounds.Left >= GroupFootprint.IncludeTag(predicted, GroupTag.Measure(label)).Right + capture.Snapshot.Options.GroupGapX,
                 "shared note left tag in the next group");
             var again = FormatAllSolver.Solve(next.Snapshot);
             Assert(again.Layout.Success && again.Layout.Moves.Count == 0, "shared note needed a second format");

@@ -67,7 +67,7 @@ internal static class FormatAllWireTests
         }
         var fixedObstacles = s.Obstacles.ToList();
         foreach (var n in s.LooseObjects.Where(n => r.Tops.ContainsKey(n.Id))) fixedObstacles.Remove(n.Bounds);
-        bool Clear(Box a, Box b) => a.Right <= b.X - 50 + 1e-7 || b.Right <= a.X - 50 + 1e-7 || a.Bottom <= b.Y - 40 + 1e-7 || b.Bottom <= a.Y - 40 + 1e-7;
+        bool Clear(Box a, Box b) => a.Right <= b.X - s.Options.GroupGapX + 1e-7 || b.Right <= a.X - s.Options.GroupGapX + 1e-7 || a.Bottom <= b.Y - s.Options.GroupGapY + 1e-7 || b.Bottom <= a.Y - s.Options.GroupGapY + 1e-7;
         foreach (var a in all) foreach (var b in fixedObstacles) Assert(Clear(a, b), label + " fixed-obstacle clearance");
         foreach (var a in r.GroupBoxes) foreach (var b in r.GroupBoxes.Where(p => p.Key != a.Key)) Assert(Clear(a.Value, b.Value), label + " group clearance");
         return r;
@@ -105,6 +105,48 @@ internal static class FormatAllWireTests
     internal static int Run() {
         int failures = 0;
         void Check(string name, Action test) { try { test(); Console.WriteLine("PASS " + name); } catch (Exception e) { failures++; Console.WriteLine("FAIL " + name + ": " + e.Message); } }
+        Check("Format all closes a whole row or stack evenly, wired or not", () => {
+            foreach (bool wired in new[] { false, true })
+                foreach (int gap in new[] { 60, 90 }) {
+                    var row = Enumerable.Range(0, 5).Select(i => Group(i + 1, Node(100 * (i + 1), i * (80 + gap), 0))).ToArray();
+                    var s = new FormatAllSnapshot { Targets = row };
+                    if (wired) s.Wires = Enumerable.Range(1, 4).Select(i => Wire(s, Id(100 * i), Id(100 * (i + 1)))).ToArray();
+                    var r = Verify(s, "row gap " + gap);
+                    for (int i = 0; i < 5; i++) Assert(r.GroupBoxes[Id(i + 1)].X == i * 116, "uneven row, gap " + gap + ", wired " + wired);
+                }
+            foreach (int gap in new[] { 50, 70 }) {
+                var stack = Enumerable.Range(0, 5).Select(i => Group(i + 1, Node(100 * (i + 1), 0, i * (40 + gap)))).ToArray();
+                var r = Verify(new FormatAllSnapshot { Targets = stack }, "stack gap " + gap);
+                for (int i = 0; i < 5; i++) Assert(r.GroupBoxes[Id(i + 1)].Y == i * 68, "uneven stack, gap " + gap);
+            }
+        });
+        Check("Closing wired gaps respects current clearance, exact wire bounds and gaps the solve widened", () => {
+            FormatAllTarget At(int id, double x, double y, double height = 40) {
+                var n = Node(100 * id, x, y); n.Height = height; return Group(id, n);
+            }
+            static WireX In(double from, int id, double to) => new WireX(Guid.Empty, from, Id(100 * id), to);
+            static WireX Out(int id, double from, double to) => new WireX(Id(100 * id), from, Guid.Empty, to);
+            var s = new FormatAllSnapshot { Targets = new[] { At(1, -160, -21, 80), At(2, 0, 0, 80), At(3, 100, 0) },
+                Obstacles = new[] { new Box(-160, -88, 80, 40) }, Wires = new[] { In(-20, 2, 0), Out(3, 180, 200) } };
+            var r = Verify(s, "clearance after an earlier relaxed pass");
+            Assert(r.Tops[Id(200)].X >= 0, "lost the 20 unit clearance");
+            foreach (double x in new double[] { 15, 35 }) {
+                double grip = (float)5e-8;
+                s = new FormatAllSnapshot { Targets = new[] { At(1, x - 140, 0), At(2, x, 0) }, Wires = new[] { In(grip, 2, x) } };
+                r = Verify(s, "tiny wire grip at " + x);
+                Assert(r.Tops[Id(200)].X >= grip + (x >= 20 + grip ? 20 : 0), "wire bound rounded down");
+            }
+            s = new FormatAllSnapshot { Targets = new[] { At(1, 0, 0), At(2, 170, 0), At(3, 80, 300), At(4, 170, 300) },
+                Wires = new[] { new WireX(Id(100), 80, Id(300), 80), Out(4, 250, 250) } };
+            r = Verify(s, "gap widened by the solve");
+            Assert(r.GroupBoxes[Id(2)].X - r.GroupBoxes[Id(1)].Right == 36, "widened gap stayed open");
+        });
+        Check("Format all closes a 90-unit horizontal gap to 36", () => {
+            var left = Group(1, Node(100, 0, 0));
+            var right = Group(2, Node(200, 170, 0));
+            var r = Verify(new FormatAllSnapshot { Targets = new[] { left, right } }, "close-up");
+            Assert(r.GroupBoxes[right.Id].X - r.GroupBoxes[left.Id].Right == 36, "90-unit gap left open");
+        });
         Check("Format all: parallel threshold preserves ordered moves and logs", () => {
             var scene = Scene(17, false, 4, 16);
             var first = Verify(scene, "parallel");
@@ -125,16 +167,16 @@ internal static class FormatAllWireTests
         });
         Check("Format all falls back when two wired groups cannot keep preferred wire clearance", () => {
             var left = Group(2, Node(200, 0, 0), Node(201, 112, 0));
-            var right = Group(1, Node(100, 242, 0), Node(101, 349, 0));
+            var right = Group(1, Node(100, 228, 0), Node(101, 329, 0));
             var loose = new[] {
                 new NonNodeMember { Id = Id(300), Bounds = new Box(12,-120,80,40) },
-                new NonNodeMember { Id = Id(301), Bounds = new Box(449,-120,80,40) } };
+                new NonNodeMember { Id = Id(301), Bounds = new Box(429,-120,80,40) } };
             var s = new FormatAllSnapshot { Targets = new[] { left, right }, LooseObjects = loose,
                 Obstacles = loose.Select(n => n.Bounds).ToArray() };
             s.Wires = new[] { Wire(s, Id(100), Id(101)), Wire(s, Id(200), Id(201)),
                 Wire(s, Id(300), Id(201)), Wire(s, Id(101), Id(301)), Wire(s, Id(300), Id(301)) };
             var r = Verify(s, "infeasible wire clearance");
-            Assert(r.WireFallback && r.Moves.Count == 2 && BackwardWires.Count(s.Wires, Dx(s,r)).Created == 0, "unexpected fallback");
+            Assert(r.WireFallback && r.Moves.Count == 3 && BackwardWires.Count(s.Wires, Dx(s,r)).Created == 0, "unexpected fallback");
         });
         Check("Horizontal constraints: exact L1 optima and hard-cycle infeasibility", () => {
             Assert(HorizontalConstraints.Solve(new[] { Id(1), Id(2) }, new[] {

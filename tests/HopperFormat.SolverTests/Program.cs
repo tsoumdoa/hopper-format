@@ -118,6 +118,21 @@ internal static partial class Program
 
     private static void BasicTests()
     {
+        foreach (bool slider in new[] { false, true })
+            Check((slider ? "Slider with an outside consumer" : "Externally wired param") + " sits beside its late consumer", () => {
+                var a = Component(1, "A", 0, 0);
+                var b = Component(2, "B", 100, 0);
+                var c = Component(3, "C", 200, 0);
+                var input = Component(4, "Input", 0, 100);
+                input.Kind = NodeKind.Param;
+                input.Widget = slider;
+                var s = Make(new[] { a, b, c, input }, Wire(a, b), Wire(b, c), Wire(input, c, 1));
+                if (slider) s.Outbound = new[] { new ExternalOutbound { Node = input.Id, TargetGripX = 500 } };
+                else s.Inbound = new[] { new ExternalInbound { Node = input.Id, SourceGripX = -50 } };
+                var r = Solve(s);
+                Assert(r.Ranks[input.Id] == r.Ranks[c.Id] - 1 && r.Ranks[input.Id] == 1, "input stayed in column zero");
+                Guarantees(s, r);
+            });
         Check("Six-node chain: all wires horizontal", () => {
             var nodes = Enumerable.Range(1, 6).Select(i => Component(i, "Chain " + i, 100 - i * 10, i * 50, 1)).ToArray();
             var snapshot = Make(nodes, Enumerable.Range(0, 5).Select(i => Wire(nodes[i], nodes[i + 1])).ToArray());

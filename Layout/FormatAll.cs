@@ -596,7 +596,10 @@ namespace HopperFormat.Layout
 
     public static class GroupTidy
     {
+        private const double CloseUpX = 100, CloseUpY = 80;
+        private const double ColumnSnap = 25, RowSnap = 40;
         private const double Epsilon = 1e-7;
+        private const int MaxPasses = 20;
         private sealed class Row
         {
             internal readonly List<Guid> Members = new List<Guid>();
@@ -619,6 +622,7 @@ namespace HopperFormat.Layout
                 if (!FormatAllSolver.Measurable(obstacles[i]))
                     return new Result { Diagnostic = "Group and obstacle bounds must be finite and measurable." };
 
+            double reachX = Math.Max(CloseUpX, gx), reachY = Math.Max(CloseUpY, gy);
             int count = targets.Count;
             // Pre-tag boxes (raw groups unioned with satellites) define rows,
             // columns and snap references. Tags participate only in clearance.
@@ -648,7 +652,7 @@ namespace HopperFormat.Layout
             bool constrained = wires != null && wires.HasBounds;
             var orderY = new Guid[count];
             var orderX = new Guid[count];
-            for (; rounds < 5;)
+            for (; rounds < MaxPasses;)
             {
                 rounds++;
                 Array.Copy(keys, orderY, count);
@@ -665,7 +669,7 @@ namespace HopperFormat.Layout
                     var id = orderY[i];
                     var b = boxes[id];
                     var row = rows.Count > 0 ? rows[rows.Count - 1] : null;
-                    if (row == null || Math.Abs(b.Y - row.Top) > Math.Min(gy, .25 * Math.Min(b.Height, row.FirstHeight)) + Epsilon)
+                    if (row == null || Math.Abs(b.Y - row.Top) > Math.Min(RowSnap, .25 * Math.Min(b.Height, row.FirstHeight)) + Epsilon)
                     {
                         row = new Row { Top = b.Y, FirstHeight = b.Height };
                         rows.Add(row);
@@ -687,7 +691,7 @@ namespace HopperFormat.Layout
                     {
                         var id = orderX[i];
                         var column = columns.Count > 0 ? columns[columns.Count - 1] : null;
-                        if (column == null || boxes[id].X - boxes[column[0]].X > gx / 2 + Epsilon)
+                        if (column == null || boxes[id].X - boxes[column[0]].X > ColumnSnap + Epsilon)
                         {
                             column = new List<Guid>(); columns.Add(column);
                         }
@@ -749,21 +753,63 @@ namespace HopperFormat.Layout
                         return HorizontalConstraints.Solve(keys, bounds);
                     }
                     var shifts = Horizontal(true);
+                    bool keepClearance = shifts != null;
                     if (shifts == null)
                     {
                         relaxedClearance = true;
                         shifts = Horizontal(false);
                     }
                     if (shifts == null) return new Result { Diagnostic = "Wire-aware tidy has no rigid horizontal placement." };
+                    CloseUp(shifts);
                     for (int i = 0; i < count; i++)
                     {
                         var id = keys[i];
                         lefts[id] = boxes[id].X + shifts[id];
                     }
+
+                    // Close small gaps by moving groups left only, as far as their
+                    // incoming wires allow. The first group of a row stays put, so
+                    // repeated runs cannot drift.
+                    void CloseUp(Dictionary<Guid, double> moved)
+                    {
+                        var incoming = wires.Bounds(currentFootprints, keepClearance).ToLookup(b => b.To);
+                        var pairs = new List<(Guid Previous, Guid Id)>();
+                        foreach (var row in rows)
+                        {
+                            var members = row.Members.OrderBy(id => boxes[id].X + moved[id]).ThenBy(id => id).ToArray();
+                            for (int i = 1; i < members.Length; i++)
+                            {
+                                // The solve may already have widened a small gap.
+                                double old = currentFootprints[members[i]].X - currentFootprints[members[i - 1]].Right;
+                                double gap = old + moved[members[i]] - moved[members[i - 1]];
+                                if (gap < reachX - Epsilon || (old >= 0 && old < reachX - Epsilon)) pairs.Add((members[i - 1], members[i]));
+                            }
+                        }
+                        bool closing = true;
+                        while (closing)
+                        {
+                            closing = false;
+                            foreach (var (previous, id) in pairs)
+                            {
+                                double shift = Math.Ceiling(currentFootprints[previous].Right + moved[previous] + gx
+                                    - currentFootprints[id].X - Epsilon);
+                                // Round wire bounds exactly as the solve does, without tolerance.
+                                foreach (var b in incoming[id])
+                                    shift = Math.Max(shift, Math.Ceiling(b.Gap) + (b.From == Guid.Empty ? 0 : moved[b.From]));
+                                if (shift >= moved[id]) continue;
+                                moved[id] = shift;
+                                closing = true;
+                            }
+                        }
+                    }
                 }
 
                 var placed = new List<Box>(obstacles.Count + count);
                 placed.AddRange(obstacles);
+                // Bottoms before this pass. Closing one gap must not make the
+                // next one look too large to close.
+                var oldBottoms = new List<double>(obstacles.Count + count);
+                foreach (var obstacle in obstacles) oldBottoms.Add(obstacle.Bottom);
                 var next = new Dictionary<Guid, Box>(count);
                 for (int ri = 0; ri < rows.Count; ri++)
                 {
@@ -783,15 +829,16 @@ namespace HopperFormat.Layout
                         double x = lefts[id] - res.Left;
                         double xRight = x + fp.Width;
                         double rowTopBound = row.Top - res.Top - Epsilon;
-                        double maxAboveBottom = double.NegativeInfinity;
+                        double maxAboveBottom = double.NegativeInfinity, maxOldBottom = double.NegativeInfinity;
                         for (int pi = 0; pi < placed.Count; pi++)
                         {
                             var p = placed[pi];
-                            if (p.Y < rowTopBound && Overlap(p.X, p.Right, x, xRight) && p.Bottom > maxAboveBottom)
-                                maxAboveBottom = p.Bottom;
+                            if (!(p.Y < rowTopBound) || !Overlap(p.X, p.Right, x, xRight)) continue;
+                            maxAboveBottom = Math.Max(maxAboveBottom, p.Bottom);
+                            maxOldBottom = Math.Max(maxOldBottom, oldBottoms[pi]);
                         }
                         double candTop = maxAboveBottom == double.NegativeInfinity ? row.Top
-                            : (row.Top - res.Top - maxAboveBottom < 2 * gy - Epsilon ? maxAboveBottom + gy + res.Top : row.Top);
+                            : (row.Top - res.Top - Math.Max(maxOldBottom, maxAboveBottom) < reachY - Epsilon ? maxAboveBottom + gy + res.Top : row.Top);
                         if (candTop > top) top = candTop;
                     }
                     bool aligned = maxY - row.Top < 1 - Epsilon;
@@ -806,7 +853,7 @@ namespace HopperFormat.Layout
                         });
                     var rowBoxes = new Box[sortedMembers.Length];
                     var rowFootprints = new Box[sortedMembers.Length];
-                    double maxSameRowRight = double.NegativeInfinity;
+                    double maxSameRowRight = double.NegativeInfinity, maxOldRight = double.NegativeInfinity;
                     for (int i = 0; i < sortedMembers.Length; i++)
                     {
                         var id = sortedMembers[i];
@@ -817,8 +864,9 @@ namespace HopperFormat.Layout
                         if (!constrained && i > 0)
                         {
                             double leftRes = reserve[id].Left;
-                            if (x - leftRes - maxSameRowRight < 2 * gx - Epsilon) x = GapX(id, maxSameRowRight + gx + leftRes);
+                            if (x - leftRes - Math.Max(maxOldRight, maxSameRowRight) < reachX - Epsilon) x = GapX(id, maxSameRowRight + gx + leftRes);
                         }
+                        maxOldRight = Math.Max(maxOldRight, lefts[id] + b.Width + reserve[id].Right);
                         var resultBox = new Box(x, y, b.Width, b.Height);
                         var fp = Footprint(id, resultBox);
                         rowBoxes[i] = resultBox;
@@ -856,6 +904,7 @@ namespace HopperFormat.Layout
                     {
                         next.Add(sortedMembers[i], rowBoxes[i]);
                         placed.Add(rowFootprints[i]);
+                        oldBottoms.Add(Footprint(sortedMembers[i], boxes[sortedMembers[i]]).Bottom);
                     }
                 }
                 changed = false;
@@ -872,7 +921,7 @@ namespace HopperFormat.Layout
                 boxes = next;
                 if (!changed) break;
             }
-            var notices = changed ? new[] { "Unstable: format-all tidy did not settle within five passes; kept the last result." } : Array.Empty<string>();
+            var notices = changed ? new[] { "Unstable: format-all tidy did not settle; kept the last result." } : Array.Empty<string>();
             var finalBoxes = new SortedDictionary<Guid, Box>();
             foreach (var p in boxes) finalBoxes.Add(p.Key, Footprint(p.Key, p.Value));
             return new Result { Success = true, GroupBoxes = finalBoxes, Rounds = rounds,

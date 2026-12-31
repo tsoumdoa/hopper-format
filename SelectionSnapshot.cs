@@ -21,6 +21,7 @@ namespace HopperFormat
         internal FailureKind Failure { get; private set; }
         internal GroupMembership.SharedObject Shared { get; private set; }
         internal readonly Dictionary<Guid, IGH_DocumentObject> Objects = new Dictionary<Guid, IGH_DocumentObject>();
+        internal readonly Dictionary<Guid, Size> PanelSizes = new Dictionary<Guid, Size>();
         internal readonly List<Guid> CandidateIds = new List<Guid>();
         internal readonly List<string> Skipped = new List<string>();
 
@@ -85,6 +86,8 @@ namespace HopperFormat
         {
             var capture = new SelectionSnapshot();
             var selected = selection.ToArray();
+            // Format all supplies only a root group, even when the document has a selection.
+            var selectedPanels = selected.OfType<GH_Panel>().ToHashSet();
             var selectedGroups = selected.OfType<GH_Group>().ToArray();
             capture.ContainsGroups = selectedGroups.Length > 0;
             membership = membership ?? new GroupMembership.Index(document);
@@ -144,6 +147,7 @@ namespace HopperFormat
                     continue;
                 }
                 Vec2[] inGrips, outGrips;
+                Vec2? currentSize = null;
                 if (obj is IGH_Component comp)
                 {
                     var compIn = comp.Params.Input;
@@ -152,6 +156,17 @@ namespace HopperFormat
                     var compOut = comp.Params.Output;
                     outGrips = new Vec2[compOut.Count];
                     for (int i = 0; i < compOut.Count; i++) outGrips[i] = Relative(compOut[i].Attributes.OutputGrip, bounds);
+                }
+                else if (obj is GH_Panel panel && selectedPanels.Contains(panel) && PanelFit.Measure(panel) is Size size)
+                {
+                    if (bounds.Size != size)
+                    {
+                        capture.PanelSizes.Add(obj.InstanceGuid, size);
+                        currentSize = new Vec2(bounds.Width, bounds.Height);
+                    }
+                    bounds.Size = size;
+                    inGrips = new[] { new Vec2(0, size.Height / 2) };
+                    outGrips = new[] { new Vec2(size.Width, size.Height / 2) };
                 }
                 else
                 {
@@ -163,8 +178,11 @@ namespace HopperFormat
                     Id = obj.InstanceGuid, Label = Label(obj),
                     Kind = obj is IGH_Component ? NodeKind.Component :
                         obj is Grasshopper.Kernel.Special.GH_Panel ? NodeKind.Panel : NodeKind.Param,
-                    CurrentTop = new Vec2(bounds.X, bounds.Y), PivotOffset = Relative(obj.Attributes.Pivot, bounds),
-                    Width = bounds.Width, Height = bounds.Height,
+                    CurrentTop = new Vec2(bounds.X, bounds.Y),
+                    // A panel's pivot is its top-left. Grasshopper floors the bounds, so a
+                    // fractional offset would vanish once a whole pivot is applied.
+                    PivotOffset = obj is GH_Panel ? default : Relative(obj.Attributes.Pivot, bounds),
+                    Width = bounds.Width, Height = bounds.Height, CurrentSize = currentSize,
                     Widget = obj is IGH_Param param && param.SourceCount == 0,
                     Inputs = inGrips,
                     Outputs = outGrips

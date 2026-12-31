@@ -36,6 +36,8 @@ namespace HopperFormat.Layout
         public Vec2 PivotOffset { get; set; }
         public double Width { get; set; }
         public double Height { get; set; }
+        // Size on the canvas before formatting, when a panel is about to be resized.
+        public Vec2? CurrentSize { get; set; }
         // Clearance beyond the alignment box; never changes its alignment edges.
         public Padding Reserve { get; set; }
         // Tag-only labels reserve their whole group box, with ordinary node gaps.
@@ -81,12 +83,20 @@ namespace HopperFormat.Layout
 
     public sealed class Options
     {
-        public double GapX { get; set; } = 30;
+        public double GapX { get; set; } = 24;
         public double GapY { get; set; } = 16;
         public double StackGap { get; set; } = 6;
-        public double GroupGapX { get; set; } = 50;
-        public double GroupGapY { get; set; } = 40;
+        public double GroupGapX { get; set; } = 36;
+        public double GroupGapY { get; set; } = 28;
         public bool ReturnConstraint { get; set; } = true;
+
+        internal Options InsideGroup()
+        {
+            var inner = (Options)MemberwiseClone();
+            inner.GroupGapX = GapX;
+            inner.GroupGapY = GapY;
+            return inner;
+        }
     }
 
     public sealed class Snapshot
@@ -107,7 +117,7 @@ namespace HopperFormat.Layout
     public enum FailureKind
     {
         None, Overlap, Locked, Other, MembershipCycle, WireCycle, WireLimit,
-        InvalidGaps, InvalidInput, NoTargets, PivotMismatch, UndoRejected
+        InvalidGaps, InvalidInput, NoTargets, PivotMismatch, UndoRejected, SizeMismatch
     }
 
     public sealed class Result

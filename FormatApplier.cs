@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using Grasshopper.Kernel;
+using Grasshopper.Kernel.Undo.Actions;
 using HopperFormat.Layout;
 
 namespace HopperFormat
@@ -11,29 +12,54 @@ namespace HopperFormat
     {
         internal static bool Apply(GH_Document document, IReadOnlyList<Move> moves,
             IReadOnlyDictionary<Guid, IGH_DocumentObject> objects, out string status, bool containsGroups = false, bool formatAll = false,
-            GroupMembership.Index membership = null, FormatDiagnostics diagnostics = null)
+            GroupMembership.Index membership = null, FormatDiagnostics diagnostics = null,
+            IReadOnlyDictionary<Guid, Size> panelSizes = null)
         {
             status = formatAll ? "Formatted all groups · 0 moves" : "Already formatted";
-            if (moves.Count == 0) return true;
-            var movedObjects = moves.Select(move => objects[move.Id]).ToArray();
-            var originals = movedObjects.ToDictionary(obj => obj, obj => obj.Attributes.Pivot);
-            var groups = (membership ?? new GroupMembership.Index(document)).Ancestors(moves.Select(move => move.Id));
-            // Pivot undo actions snapshot their positions in their constructors.
-            var record = document.UndoUtil.CreatePivotEvent(formatAll ? "Format all groups" : containsGroups ? "Format groups" : "Format selection", movedObjects);
+            int resized = panelSizes?.Count ?? 0;
+            if (moves.Count == 0 && resized == 0) return true;
+
+            var targets = moves.ToDictionary(move => move.Id, move => move.Pivot);
+            if (resized > 0)
+                foreach (var id in panelSizes.Keys)
+                {
+                    var pivot = objects[id].Attributes.Pivot;
+                    targets.TryAdd(id, new Vec2(pivot.X, pivot.Y));
+                }
+            var originals = targets.Keys.ToDictionary(id => id, id =>
+                (objects[id].Attributes.Pivot, objects[id].Attributes.Bounds));
+            var groups = (membership ?? new GroupMembership.Index(document)).Ancestors(targets.Keys);
+            // A layout action swaps both pivot and bounds on each undo/redo.
+            var pivotOnly = targets.Keys.Where(id => panelSizes?.ContainsKey(id) != true).Select(id => objects[id]);
+            var record = document.UndoUtil.CreatePivotEvent(
+                formatAll ? "Format all groups" : containsGroups ? "Format groups" : "Format selection", pivotOnly);
+            if (resized > 0)
+                foreach (var id in panelSizes.Keys) record.AddAction(new GH_LayoutAction(objects[id]));
+
             var failure = FailureKind.Other;
             try
             {
-                foreach (var move in moves)
-                    SetPivot(objects[move.Id], new PointF((float)move.Pivot.X, (float)move.Pivot.Y));
-                foreach (var group in groups) group.ExpireCaches();
-                foreach (var move in moves)
+                foreach (var (id, target) in targets)
                 {
-                    var pivot = objects[move.Id].Attributes.Pivot;
-                    if (Math.Abs(pivot.X - move.Pivot.X) > 0.01 || Math.Abs(pivot.Y - move.Pivot.Y) > 0.01
+                    var pivot = new PointF((float)target.X, (float)target.Y);
+                    SetLayout(objects[id], pivot, panelSizes != null && panelSizes.TryGetValue(id, out var size)
+                        ? new RectangleF(pivot, size) : null);
+                }
+                foreach (var group in groups) group.ExpireCaches();
+                foreach (var (id, target) in targets)
+                {
+                    var attributes = objects[id].Attributes;
+                    var pivot = attributes.Pivot;
+                    if (Math.Abs(pivot.X - target.X) > 0.01 || Math.Abs(pivot.Y - target.Y) > 0.01
                         || !float.IsFinite(pivot.X) || !float.IsFinite(pivot.Y))
                     {
                         failure = FailureKind.PivotMismatch;
-                        throw new InvalidOperationException($"Applied pivot mismatch for '{SelectionSnapshot.Label(objects[move.Id])}'");
+                        throw new InvalidOperationException($"Applied pivot mismatch for '{SelectionSnapshot.Label(objects[id])}'");
+                    }
+                    if (panelSizes != null && panelSizes.TryGetValue(id, out var size) && attributes.Bounds.Size != size)
+                    {
+                        failure = FailureKind.SizeMismatch;
+                        throw new InvalidOperationException($"Applied size mismatch for '{SelectionSnapshot.Label(objects[id])}'");
                     }
                 }
                 if (document.UndoUtil.RecordEvent(record) == Guid.Empty)
@@ -45,9 +71,16 @@ namespace HopperFormat
             catch (Exception error)
             {
                 var failures = new List<string>();
-                foreach (var pair in originals)
-                    try { SetPivot(pair.Key, pair.Value); }
-                    catch (Exception restoreError) { failures.Add($"'{SelectionSnapshot.Label(pair.Key)}': {restoreError.Message}"); }
+                foreach (var (id, original) in originals)
+                    try
+                    {
+                        bool resize = panelSizes?.ContainsKey(id) == true;
+                        SetLayout(objects[id], original.Pivot, resize ? original.Bounds : null);
+                        var attributes = objects[id].Attributes;
+                        if (attributes.Pivot != original.Pivot || (resize && attributes.Bounds != original.Bounds))
+                            throw new InvalidOperationException("Original layout was not restored");
+                    }
+                    catch (Exception restoreError) { failures.Add($"'{SelectionSnapshot.Label(objects[id])}': {restoreError.Message}"); }
                 foreach (var group in groups)
                     try { group.ExpireCaches(); }
                     catch (Exception cacheError) { failures.Add(cacheError.Message); }
@@ -62,13 +95,15 @@ namespace HopperFormat
                 return false;
             }
             status = $"Formatted {(formatAll ? "all groups" : containsGroups ? "groups" : "selection")} · {moves.Count} moves";
+            if (resized > 0) status += $" · {resized} panel{(resized == 1 ? "" : "s")} resized";
             Grasshopper.Instances.RedrawCanvas();
             return true;
         }
 
-        private static void SetPivot(IGH_DocumentObject obj, PointF pivot)
+        private static void SetLayout(IGH_DocumentObject obj, PointF pivot, RectangleF? bounds)
         {
             obj.Attributes.Pivot = pivot;
+            if (bounds.HasValue) obj.Attributes.Bounds = bounds.Value;
             obj.Attributes.ExpireLayout();
             obj.Attributes.PerformLayout();
         }
