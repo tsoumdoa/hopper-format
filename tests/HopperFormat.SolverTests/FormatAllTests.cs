@@ -9,11 +9,12 @@ internal static class FormatAllTests
     private static void Assert(bool ok, string message) { if (!ok) throw new Exception(message); }
     private static string Coordinates(Result r) => string.Join("; ", r.GroupBoxes.Select(p => $"{p.Key.ToString().Substring(0, 8)}=({p.Value.X},{p.Value.Y}) {p.Value.Width}x{p.Value.Height}"));
     private static bool Whole(double value) => Math.Abs(value - Math.Round(value)) <= 1e-6;
-    private static void Clearance(Result result, IEnumerable<Box> obstacles, string context)
+    private static void Clearance(Result result, FormatAllSnapshot snapshot, string context)
     {
-        foreach (var p in result.GroupBoxes) foreach (var other in result.GroupBoxes.Where(q => q.Key != p.Key).Select(q => q.Value).Concat(obstacles)) {
+        var gaps = snapshot.Options;
+        foreach (var p in result.GroupBoxes) foreach (var other in result.GroupBoxes.Where(q => q.Key != p.Key).Select(q => q.Value).Concat(snapshot.Obstacles)) {
             var b = p.Value;
-            Assert(b.Right <= other.X - 50 + 1e-7 || other.Right <= b.X - 50 + 1e-7 || b.Bottom <= other.Y - 40 + 1e-7 || other.Bottom <= b.Y - 40 + 1e-7,
+            Assert(b.Right <= other.X - gaps.GroupGapX + 1e-7 || other.Right <= b.X - gaps.GroupGapX + 1e-7 || b.Bottom <= other.Y - gaps.GroupGapY + 1e-7 || other.Bottom <= b.Y - gaps.GroupGapY + 1e-7,
                 context + " clearance against (" + other.X + "," + other.Y + "): " + Coordinates(result));
         }
     }
@@ -37,6 +38,26 @@ internal static class FormatAllTests
     {
         int failures = 0;
         void Check(string name, Action test) { try { test(); Console.WriteLine("PASS " + name); } catch (Exception e) { failures++; Console.WriteLine("FAIL " + name + ": " + e.Message); } }
+        Check("Group tidy keeps its snap ranges and respects larger requested gaps", () => {
+            void Pair(double x, double y, double expectedX, double expectedY, Options options) {
+                var boxes = new Dictionary<Guid, Box> {
+                    [Id(1)] = new Box(0, 0, 100, 200), [Id(2)] = new Box(x, y, 100, 200)
+                };
+                var r = GroupTidy.Solve(boxes, Array.Empty<Box>(), options);
+                var b = r.GroupBoxes[Id(2)];
+                Assert(r.Success && !r.Unstable && b.X == expectedX && b.Y == expectedY, "unexpected snap " + Coordinates(r));
+                var again = GroupTidy.Solve(r.GroupBoxes, Array.Empty<Box>(), options);
+                Assert(again.Success && !again.Unstable && Coordinates(again) == Coordinates(r), "second tidy changed positions");
+            }
+            var defaults = new Options();
+            Pair(25, 270, 0, 200 + defaults.GroupGapY, defaults);
+            Pair(190, 40, 100 + defaults.GroupGapX, 0, defaults);
+            Pair(26, 280, 26, 280, defaults);
+            Pair(200, 0, 200, 0, defaults);
+            var large = new Options { GroupGapX = 140, GroupGapY = 120 };
+            Pair(210, 0, 240, 0, large);
+            Pair(0, 290, 0, 320, large);
+        });
         Check("Shared label tags clear obstacles and protect fixed labels", () => {
             var node = TestNode(10, 10, 10);
             FormatAllTarget Label(int id) => new FormatAllTarget { Id = Id(id), Bounds = new Box(0,0,100,60),
@@ -48,7 +69,7 @@ internal static class FormatAllTests
             var s = new FormatAllSnapshot { Targets = new[] { owner, label }, Obstacles = new[] { obstacle },
                 GroupTags = new Dictionary<Guid, Vec2> { [label.Id] = tag } };
             var r = FormatAllSolver.Solve(s);
-            Assert(r.Formatted == 2 && GroupFootprint.IncludeTag(r.Layout.GroupBoxes[label.Id], tag).Y >= obstacle.Bottom + 40,
+            Assert(r.Formatted == 2 && GroupFootprint.IncludeTag(r.Layout.GroupBoxes[label.Id], tag).Y >= obstacle.Bottom + s.Options.GroupGapY,
                 "shared tag overlaps obstacle");
             Assert(FormatAllSolver.Solve(Reapply(s,r.Layout)).Layout.Moves.Count == 0, "shared tag moved again");
             label.Fixed = true;
@@ -57,7 +78,7 @@ internal static class FormatAllTests
                 Hierarchy = new HierarchySnapshot { Groups = new[] { other } } } };
             s.Obstacles = Array.Empty<Box>();
             r = FormatAllSolver.Solve(s);
-            Assert(r.Skipped == 2 && r.Layout.GroupBoxes[other.Id].Y >= label.Bounds.Bottom + 40, "fixed label did not protect its tag");
+            Assert(r.Skipped == 2 && r.Layout.GroupBoxes[other.Id].Y >= label.Bounds.Bottom + s.Options.GroupGapY, "fixed label did not protect its tag");
         });
         Check("Shared note owners stay fixed even when the note is on an alias", () => {
             var a = TestNode(10, 0, 0); var b = TestNode(11, 240, 0);
@@ -86,7 +107,7 @@ internal static class FormatAllTests
                 var r = FormatAllSolver.Solve(s);
                 Assert(r.Layout.Success && !r.Layout.Unstable && r.Skipped == 0 && r.Layout.Log.Count(l => l.Contains("its wires leave and re-enter it")) == 3,"seed " + seed + " recovery failed");
                 WholeMoves(s,r.Layout,"recovery " + seed);
-                Clearance(new Result { GroupBoxes = targets.ToDictionary(t => t.Id,t => r.Layout.GroupBoxes[t.Id]) },obstacles,"recovery " + seed);
+                Clearance(new Result { GroupBoxes = targets.ToDictionary(t => t.Id,t => r.Layout.GroupBoxes[t.Id]) },s,"recovery " + seed);
                 var again = FormatAllSolver.Solve(Reapply(s,r.Layout));
                 Assert(again.Layout.Success && !again.Layout.Unstable && again.Layout.Moves.Count == 0,"seed " + seed + " recovery not fixed");
                 var shuffle = FormatAllSolver.Solve(new FormatAllSnapshot { Targets = targets.Reverse().ToArray(), Obstacles = obstacles });
@@ -114,7 +135,7 @@ internal static class FormatAllTests
                 var r = FormatAllSolver.Solve(snapshot);
                 Assert(r.Layout.Success && !r.Layout.Unstable && r.Skipped == 0, "seed " + seed + " refused: " + Coordinates(r.Layout) + " " + string.Join(";", r.Layout.Log));
                 WholeMoves(snapshot,r.Layout,"seed " + seed);
-                Clearance(r.Layout,obstacles,"seed " + seed);
+                Clearance(r.Layout,snapshot,"seed " + seed);
                 var shuffled = FormatAllSolver.Solve(new FormatAllSnapshot { Obstacles = obstacles.Reverse().ToArray(),
                     Targets = targets.Reverse().Select(t => new FormatAllTarget { Id = t.Id, Label = t.Label, Bounds = t.Bounds,
                         Hierarchy = new HierarchySnapshot { Groups = t.Hierarchy.Groups.Select(g => new HierarchyGroup { Id = g.Id, Label = g.Label,

@@ -21,23 +21,27 @@ wires to objects outside the selection provide alignment hints. Widget parameter
 without sources stack near their consumers. Option tags other than `[lock]` and
 continuous formatting remain deferred.
 
-Floating input parameters with an external source and internal consumers stay in
-the first column. Floating output parameters with internal sources and no internal
-consumers share the island's last column, even without wires leaving the selection.
-Panels stay near what they display; source-free widgets still pull toward their
-consumers. The solver's loose mode (`Options.ReturnConstraint = false`) disables
-both param rules along with the terminal outbound-wire constraint.
+Inputs sit one column before their first consumer in the selection. This includes
+parameters wired from outside and sliders that also feed objects outside.
+Floating output parameters with internal sources and no internal consumers share
+the island's last column. The solver's loose mode (`Options.ReturnConstraint = false`)
+disables this rule and the last-column rule for terminals wired outside.
+
+Select a panel directly to fit it to its text or data. FF and **Format selection**
+can grow or shrink it up to 400 × 300 canvas units. Longer lists scroll.
+Empty panels and panels still waiting for data keep their size. Selecting only
+the containing group leaves panel sizes alone. **Format all** never resizes panels.
 
 Any selected node belonging to a group whose nickname contains **[lock]**,
 case-insensitively, blocks the entire run. Membership through nested groups counts.
 The diagnostic names the locked group, and nothing moves.
 
-Each successful run with moves creates **one undo record**, named `Format selection`,
+Each run that moves or resizes objects creates **one undo record**, named `Format selection`,
 `Format groups` when the selection contains a group, or `Format all groups`.
-Undo captures the original pivots before moving anything. Applied pivots are
-verified; a failed apply restores all original pivots and records no undo event.
+The formatter checks positions and panel sizes after applying them. If that
+fails, it restores the original layout and records no undo event.
 An already formatted selection reports `Already formatted` and creates no record.
-Formatting does not recompute component geometry; output updates are scheduled.
+Status counts resized panels separately from moves. Output updates are scheduled.
 
 ## Wires to unselected objects
 
@@ -53,8 +57,9 @@ the pill mentions them only when a run created new ones.
 
 Select one or more groups and tap **FF**. One selected group formats its contents
 bottom-up. Several groups and loose selected nodes are also arranged by dataflow,
-with group boxes separated by 50 units horizontally and 40 vertically. Nested real
-groups move as rigid blocks; scribbles and markup inside them keep their offsets
+with top-level group boxes separated by 36 units horizontally and 28 vertically.
+Inside a group, nested groups use Gap X and Gap Y (24 and 16 by default).
+Nested groups move as rigid blocks. Scribbles and markup inside keep their offsets
 and translate with their group.
 
 A label group containing exactly one node, transitively, is see-through: its node
@@ -80,15 +85,16 @@ their box edges, so a named group next to an unnamed one keeps its box top level
 the other. A named single-node group reserves its box and tag, even inside an
 unnamed wrapper. It keeps its node's role and the ordinary node gaps. A stack of
 named labels sits one node gap (16 units) apart, measured from each tag.
-Next to a real group the group gaps apply.
+Next to a top-level group the group gaps apply.
 
 ## Format all
 
 Clear the selection and tap **FF** to format every top-level group, including label
 groups. The first tap previews the eligible group count. Each group formats its
 contents independently, then the visible boxes tidy in place: nearby tops and left
-edges snap together, small gaps even to 50 units horizontally or 40 vertically,
-and larger gaps stay. Only neighbours in the same snapped row can push right.
+edges snap together. Horizontal gaps under 100 units close to 36, and vertical
+gaps under 80 close to 28. Larger gaps stay. Only neighbours in the same snapped
+row can push right.
 All other collisions push the whole row down with clearance, including growth
 into objects below it. Column snapping keeps vertical stacks left-aligned.
 Name tags count as part of a group's box for clearance, but not for snapping.
@@ -109,7 +115,7 @@ If every unlocked group fails the membership check, the first tap is consumed
 and the pill flags overlapping membership when present. One Undo restores the
 entire format-all run.
 
-HopperFormat only moves objects; it never changes group membership. If you also use
+HopperFormat never changes group membership. If you also use
 **HopperGroup**, which works out membership from position, it may re-evaluate moved
 objects the next time you drag something. Pressing HopperGroup's **Refresh** is not
 needed after formatting: Refresh recalculates membership from position.
@@ -123,12 +129,13 @@ or removed.
 | Input | Default | Meaning |
 | --- | --- | --- |
 | Enabled | true | Enable the formatter and FF shortcut |
-| Gap X | 30 | Horizontal gap between columns, in canvas units |
+| Gap X | 24 | Horizontal gap between columns, in canvas units |
 | Gap Y | 16 | Vertical gap between nodes |
 | Stack Gap | 6 | Gap between widgets feeding the same consumer |
 | Debug | false | Include solver log lines in Log |
 
-Gaps must be finite and non-negative; invalid values refuse the run with a diagnostic.
+A component already placed in a document keeps its saved Gap X value.
+Gaps must be finite and non-negative. Invalid values stop the run with a diagnostic.
 
 | Output | Meaning |
 | --- | --- |

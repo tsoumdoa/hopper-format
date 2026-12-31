@@ -21,6 +21,7 @@ namespace HopperFormat
         internal FailureKind Failure { get; private set; }
         internal GroupMembership.SharedObject Shared { get; private set; }
         internal readonly Dictionary<Guid, IGH_DocumentObject> Objects = new Dictionary<Guid, IGH_DocumentObject>();
+        internal readonly Dictionary<Guid, Size> PanelSizes = new Dictionary<Guid, Size>();
         internal readonly List<Guid> CandidateIds = new List<Guid>();
         internal readonly List<string> Skipped = new List<string>();
 
@@ -85,6 +86,8 @@ namespace HopperFormat
         {
             var capture = new SelectionSnapshot();
             var selected = selection.ToArray();
+            // Format all supplies only a root group, even when the document has a selection.
+            var selectedPanels = selected.OfType<GH_Panel>().ToHashSet();
             var selectedGroups = selected.OfType<GH_Group>().ToArray();
             capture.ContainsGroups = selectedGroups.Length > 0;
             membership = membership ?? new GroupMembership.Index(document);
@@ -152,6 +155,13 @@ namespace HopperFormat
                     var compOut = comp.Params.Output;
                     outGrips = new Vec2[compOut.Count];
                     for (int i = 0; i < compOut.Count; i++) outGrips[i] = Relative(compOut[i].Attributes.OutputGrip, bounds);
+                }
+                else if (obj is GH_Panel panel && selectedPanels.Contains(panel) && PanelFit.Measure(panel) is Size size)
+                {
+                    if (bounds.Size != size) capture.PanelSizes.Add(obj.InstanceGuid, size);
+                    bounds.Size = size;
+                    inGrips = new[] { new Vec2(0, size.Height / 2) };
+                    outGrips = new[] { new Vec2(size.Width, size.Height / 2) };
                 }
                 else
                 {

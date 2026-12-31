@@ -15,7 +15,7 @@ An explicit trigger is the whole point. A formatter that fires on its own after 
 | Plugin | Derives | From |
 |---|---|---|
 | HopperGroup | membership | position |
-| HopperFormat | position | membership + wires |
+| HopperFormat | position and selected panel size | membership + wires |
 
 These are inverse functions. One plugin owning both would couple a drag handler to a layout solver. Keeping them apart, with no code shared between them, matches how the existing plugins already compose, one concern each.
 
@@ -58,7 +58,7 @@ Tags only change how FF formats. They never cause formatting on their own.
 
 ### Component
 
-`Params > Util > Hopper Format`. Inputs: `Enabled`, `Gap X` (default 30), `Gap Y` (default 16), `Stack Gap` (default 6, between stacked widgets), `Debug`. Outputs: `Status`, `Moves` (last run), `Log`. One active component per document, like HopperGroup. The component also exposes `Format selection` in its menu for people who prefer a click to a gesture.
+`Params > Util > Hopper Format`. Inputs: `Enabled`, `Gap X` (default 24), `Gap Y` (default 16), `Stack Gap` (default 6, between stacked widgets), `Debug`. Outputs: `Status`, `Moves` (last run), `Log`. One active component per document, like HopperGroup. The component also exposes `Format selection` in its menu for people who prefer a click to a gesture.
 
 ## 4. Architecture
 
@@ -70,7 +70,7 @@ FF gesture ──► Target + validation ──► Snapshot (plain data) ──�
 
 - **Snapshot** turns live document objects into plain records (section 5.1). Nothing after this touches Grasshopper until Apply.
 - **Solver** is a pure, deterministic function from snapshot to moves, tested headless like HopperGroup's regression runner.
-- **Apply** builds the undo actions, writes pivots, expires layouts and group caches, remeasures, and records.
+- **Apply** builds the undo actions, writes pivots and panel sizes, expires layouts and group caches, remeasures, and records.
 
 ## 5. The formatting algorithm
 
@@ -113,6 +113,10 @@ External grip X is absolute canvas X, measured from the same attributes as Y. It
 5. For every output parameter, walk `Recipients`. Recipient outside: external outbound record with the target grip's X, Y and owning object id.
 6. Hidden wires are still edges. Wire display state never changes topology.
 
+**Selected panels.** FF and Format selection fit only panels selected directly. A selected group alone does not resize its panels. Format all never resizes panels. Empty panels and wired panels waiting for data keep their sizes.
+
+Capture leaves the panel at its original pivot. Measure the widest visible line before wrapping, then measure height at the chosen width. Include the title, margins, scrollbar space, index column and path rows. Use the panel font and Grasshopper's 16-unit minimum row height. Multiline user text fills one item. Other text uses one item per line. Stop at 400 × 300, with a minimum of 50 × 20 plus title height. The solver gets the new whole-unit size and grips. Group padding still comes from the original boxes.
+
 ### 5.3 Step 1: cycle check
 
 Depth-first search over all nodes, not only sources. Any back edge stops formatting with a diagnostic naming the two components. Grasshopper refuses direct cycles, so this fires only on unusual documents, and refusing is better than guessing.
@@ -128,15 +132,15 @@ rank(v) = 0                       if v has no internal predecessors
 rank(v) = 1 + max rank(u)         over internal predecessors u
 ```
 
-**Return constraint, before any pull.** Unless `loose`: every node with no internal successors and at least one outbound wire is fixed at its island's `maxRank`. Output params also pin there: `NodeKind.Param` with at least one internal predecessor and no internal successors, even without an external outbound wire. Panels are excluded from this param rule and stay next to what they display. A node with both internal and external consumers keeps its ASAP rank. Fixing returns first means the next pass can pull feeders toward them.
+**Return constraint, before any pull.** Unless `loose`: every node with no internal successors and at least one outbound wire is fixed at its island's `maxRank`. Output params also pin there: `NodeKind.Param` with at least one internal predecessor and no internal successors, even without an external outbound wire. Panels are excluded from this param rule and stay next to what they display. Fixing returns first lets the next pass pull feeders toward them.
 
-**ALAP pull.** In reverse topological order, for every unpinned node with internal successors and no outbound wires, except input params when the return constraint is enabled. Input params are `NodeKind.Param` with no internal predecessors, at least one external inbound wire, and at least one internal successor; they retain ASAP column 0. Panels and components do not get this exemption.
+**ALAP pull.** Visit every node with internal successors in reverse topological order. An outside source or consumer does not exempt a node.
 
 ```text
 rank(v) = min rank(s) - 1         over internal successors s
 ```
 
-This is what puts a slider beside the component it feeds instead of in column 0 with a long wire. Source-free widget params (including internalised data, toggles, value lists and buttons) still take this pull. `Options.ReturnConstraint = false` (`loose`) disables the input-param exemption and both the output-param and outbound-wire terminal pins together.
+Sliders and input params sit one column before their earliest internal consumer. `Options.ReturnConstraint = false` (`loose`) disables the two terminal pins. The pull stays the same.
 
 **Orphans.** A node with no edges keeps its relative position: it takes the rank of the ranked node whose current x is nearest to its own. Connected islands are ranked independently. Choose the largest connected island as main before adding orphans; ties and the remaining island order use old top Y, then the smallest Guid among nodes at that top, never X. Stack islands with the existing gaps and Y anchor. Orphans still attach to the main island and use its nearest-X column; shifting a different island cannot change their owner or column.
 
@@ -144,7 +148,7 @@ This is what puts a slider beside the component it feeds instead of in column 0 
 
 Outside X now guides column windows (5.5), but does not change ranking. The proposed guard would release a terminal's return pin when the pinned solve creates a backward outbound wire, a trial without that pin fixes it, and the trial keeps other currently-forward outbound wires forward. Its released set would start empty on every format, grow deterministically, and be threaded through ranking and fixed-point recognition. Its intended scope is flat selections, the outer Selection level and a sole selected root's own level. Child-group and format-all solves have moving outside frames and must not use outside X for this purpose; their synthetic sibling hints omit X, and format-all inner snapshots strip X without mutating the capture.
 
-That exact guard conflicts with idempotence under the current orphan rule. A reproducible fixture (formerly in `tests/HopperFormat.SolverTests/BackwardWireTests.cs`; removed when the tests were trimmed, see git history) has the chain `A -> B -> C -> D -> Z`, plus `A -> Early`, `Feeder -> Early` and an unconnected Orphan. All nodes are components, height 44, with output grip X equal to width, pivot offset (12, 7), and the default gaps. Their initial `(left, top, width)` values are A=(100,0,250), B=(200,60,80), C=(300,120,80), D=(400,180,80), Z=(500,240,80), Feeder=(0,300,40), Early=(100,360,80), Orphan=(0,420,200). Early's only outside consumer has input X=750; there are no other outbound wires.
+That exact guard conflicts with idempotence under the current orphan rule. A reproducible fixture (formerly in `tests/HopperFormat.SolverTests/BackwardWireTests.cs`; removed when the tests were trimmed, see git history) has the chain `A -> B -> C -> D -> Z`, plus `A -> Early`, `Feeder -> Early` and an unconnected Orphan. All nodes are components, height 44, with output grip X equal to width, pivot offset (12, 7), and the original 30-unit horizontal gap. Their initial `(left, top, width)` values are A=(100,0,250), B=(200,60,80), C=(300,120,80), D=(400,180,80), Z=(500,240,80), Feeder=(0,300,40), Early=(100,360,80), Orphan=(0,420,200). Early's only outside consumer has input X=750; there are no other outbound wires.
 
 | Layout | Early rank | Orphan rank | Early output grip X |
 | --- | --- | --- | --- |
@@ -153,7 +157,7 @@ That exact guard conflicts with idempotence under the current orphan rule. A rep
 | Trial releasing Early's pin | 1 | 0 | 360 |
 | Normal pinned solve from that trial's applied output | 4 | 0 | 690 |
 
-Both release conditions hold on the first run: 180 <= 750, 810 > 750 and 360 <= 750, with no other outbound wire to harm. After applying the release, the next run's empty released set produces 690 <= 750. Condition 1 is now false, so the guard cannot release Early again; repinning it moves the layout. Threading the released set through fixed-point matching cannot resolve this, because that second run never adds Early to the set. The fixture uses loose mode to express the trial: Early is the only effective terminal pin, Z is already at maximum, and no param exemptions apply.
+Both release conditions hold on the first run: 180 <= 750, 810 > 750 and 360 <= 750, with no other outbound wire to harm. After applying the release, the next run's empty released set produces 690 <= 750. Condition 1 is now false, so the guard cannot release Early again; repinning it moves the layout. Threading the released set through fixed-point matching cannot resolve this, because that second run never adds Early to the set. The fixture uses loose mode to express the trial: Early is the only effective terminal pin, Z is already at maximum, and no output params are present.
 
 The guard is therefore deferred, preserving existing ranking and zero-move second formats. Completing it requires revising either the eligibility condition (to recognize and retain prior released fixed points) or the orphan-ranking policy so the counterfactual pinned layout is stable across the first format. Neither change is implemented here. The tests retain the exact counterexample with outside X stripped to isolate the old guard, and separately verify that the normal pinned layout with windows is idempotent. No sink pin is released. Windows can slide this fixture left to keep Early forward without changing its rank.
 
@@ -183,7 +187,7 @@ For more complex cases, the solver budgets 256 MiB per island for the pooled eve
 
 `Layout/ColumnWindows.cs` supplies the same independent plans to `Placement.Compact` and `FixedPoint.Matches`, using only solve-local graph state. Subtract packed positions to obtain shifts `s[c]`, with `0 <= s[c+1] - s[c] <= 150`. Each island runs its own reverse dynamic program, candidate events and tie-breaks. Monotone queues select suffixes within a 150 px window; boundary events, tight gap events and emitted pivot events supply candidate shifts. After minimizing created wires, lost clearance and stretch, find the nearest achievable emitted edge below/above this island's old left edge; equal movement compares remaining return wires, then stable coordinates. There is no union-envelope search, common lower bound, shared candidate set or aggregate remaining-wire cost. Raw shifts use exact binary subunits of 1/1048576 px to represent outbound half-open bounds consistently; emitted pivots stay whole canvas units. Gap limits apply before independent pivot rounding, with the existing subunit clearance tolerance.
 
-**Resolved blocker.** A/B and C/D initially at X=0, with 90 px widths and 30 px gaps, and an outside B consumer at X=200, now produce A/B=(-30,90) and C/D=(0,120). Re-reading their own left edges gives -30 and 0, so a second solve moves neither island. The former blocker reproducer now checks the production solver, zero second moves and geometric recognition. The 3,000 px return stays alone; previously zero-slack stops at 300 and 100 now stop at 320 and 120 when their input wires qualify for clearance protection.
+**Resolved blocker.** A/B and C/D initially at X=0, with 90 px widths and an explicit 30 px gap, and an outside B consumer at X=200, now produce A/B=(-30,90) and C/D=(0,120). Re-reading their own left edges gives -30 and 0, so a second solve moves neither island. The former blocker reproducer now checks the production solver, zero second moves and geometric recognition. The 3,000 px return stays alone; previously zero-slack stops at 300 and 100 now stop at 320 and 120 when their input wires qualify for clearance protection.
 
 The original 700 seeded scenes create 147 backward wires versus 517 for packed placement (unchanged by the clearance tier); lost clearance falls from 468 on HEAD deebe27 to 155, versus 519 packed. Coverage includes 232 multi-island scenes, 198 with outside X in multiple islands. The 700-scene distinct-left suite creates 44 versus 272 packed (also unchanged); lost clearance falls from 281 to 54, versus 287 packed. It has 234 scenes without outside X, 233 with X on one island only and 233 with X on every island, including 419 pure-group islands and 1,684 islands with indents/label alignment, fractional geometry and pivots. Both suites require zero second moves, fixed-point recognition, gap caps, whole emitted pivots, deterministic shuffled input and no per-scene increase in created wires over packed placement. When created-wire counts tie, lost clearance must also not increase. The stronger unconditional clearance assertion conflicts with tier 1: seed 3862807 has created counts 3 -> 1 and lost clearance 3 -> 4; seed 243824 has created counts 1 -> 0 and lost clearance 0 -> 1. The agreed conditional assertion preserves the stated objective order. Hashes of all 1,400 packed no-outside-X baseline results (moves/order, tops, ranks, lanes and metrics) match deebe27; existing goldens are unchanged.
 
@@ -266,7 +270,7 @@ Phase one formats one flat selection. Phase two adds groups at two levels. **Ins
 
 #### 5.9.2 Inside groups (bottom-up)
 
-Groups are processed in post-order: children before parents.
+Process children before parents. Inside a group, use the component’s node gaps for child groups too (24 horizontally and 16 vertically by default).
 
 1. Lay out the group's units with steps 1–6, retaining the current envelope's top in Y and each island's own left in X: direct nodes, see-through label nodes and real child-group boxes. Non-node rectangles do not contribute to this anchor. Non-node members are never formatted: they keep their absolute positions during inner formatting, except that a member entirely below the old units envelope (top ≥ old bottom) follows positive bottom-edge growth, and a member entirely right of it (left ≥ old right) follows positive right-edge growth (both apply at the bottom-right). Note follow-growth is rounded up to whole canvas units. Above, left and overlapping members otherwise stay put; any overlap with formatted nodes is logged as `Note '<label>' overlaps formatted nodes in '<group>'` without failing. All non-node members translate with their containing group when it moves at an outer level. On a second run there is no growth, so they stay put.
 2. A child group takes part in its parent's layout as one **RigidGroup** node:
@@ -282,7 +286,7 @@ Groups are processed in post-order: children before parents.
 Used when FF's selection holds two or more top-level units, where a unit is a group or a loose node. This is a deliberate "make these read as a pipeline" action.
 
 - **Graph:** run the same solver one level up. Each selected top-level group is a RigidGroup node (5.9.2); loose selected nodes stay ordinary nodes. Edges are the wires between units, port-level.
-- **Gaps:** groups are separated by `GroupGapX = 50` and `GroupGapY = 40` (hoppercode's zone spacing). Loose nodes keep `GapX` and `GapY`.
+- **Gaps:** groups are separated by `GroupGapX = 36` and `GroupGapY = 28`. Loose nodes keep `GapX` and `GapY`.
 - **Box-edge alignment:**
   - Between two groups, an alignment link makes their **tops** equal instead of their grips.
   - A column that holds only groups is **left-aligned**.
@@ -293,7 +297,7 @@ Used when FF's selection holds two or more top-level units, where a unit is a gr
 
 #### 5.9.4 Arranging groups with format all: tidy in place
 
-Format all (FF with nothing selected, or the `Format all groups` menu item with any selection) targets every top-level group, including labels. A label on a node already owned by another target follows that node. Its box, tag and notes contribute to the owner's clearance after the inner solve, while snapping uses the owner's box. Notes that also belong to the owner use their solved positions when measuring the label. Set `GX = GroupGapX = 50` and `GY = GroupGapY = 40`.
+Format all (FF with nothing selected, or the `Format all groups` menu item with any selection) targets every top-level group, including labels. A label on a node already owned by another target follows that node. Its box, tag and notes contribute to the owner's clearance after the inner solve, while snapping uses the owner's box. Notes that also belong to the owner use their solved positions when measuring the label. Set `GX = GroupGapX = 36` and `GY = GroupGapY = 28`.
 
 First format each target independently as a single-group selection (5.9.2), anchored on its own units envelope, with the same note rules. Do not run the dataflow arrangement between roots. Each formatted visible group box, including measured padding, becomes its tidy box. A group whose inner formatting fails is skipped and logged with its reason, but still participates in tidy as a rigid box: its contents translate together without rearrangement. The precise fixed obstacles are ungrouped objects other than the satellites described below (components, params, scribbles, markup and HopperFormat itself), `[lock]` groups, and groups sharing members through real non-nested multi-node ownership conflicts. Moving a conflicting group would drag another group's members, so both stay fixed. Nested contraction cycles dissolve and empty nested groups or empty-bounds nodes do not skip a root. Continue with all movable boxes, including rigid skipped roots; report no groups to format only when none has a movable measurable outline.
 
@@ -301,14 +305,14 @@ Run these deterministic tidy steps:
 
 These are also the exact legacy path for documents without crossing wires. The wire-aware variant below replaces the horizontal step when it has forward crossing bounds; it retains the row and downward-clearance rules.
 
-1. **Rows.** Sort target boxes by `(top, left, id)`. Greedily open a row with the first box. A box joins the current row when `|top − rowTop| <= min(GY, 0.25 × min(box height, height of the row's first box))`; otherwise open another row. A row whose tops span less than `1 - 1e-7` canvas units already counts as aligned, so snapping leaves every member put. Otherwise, use the member with the smallest Guid as a stable representative: it stays put during snapping, and each other member takes the whole-unit `Round` translation toward its top. The resulting tops span less than one unit.
-2. **Columns.** Sort all target lefts ascending. Greedily cluster lefts within `GX / 2` of the current cluster's smallest left. A cluster whose lefts span less than `1 - 1e-7` canvas units already counts as aligned, so snapping leaves every member put. Otherwise, use the member with the smallest Guid as a stable representative and apply whole-unit `Round` translations toward its left. Snapped edges count as aligned within one unit; a snap only moves groups in a row or cluster whose edges differ by one unit or more (with the same `1e-7` comparison epsilon). The representative rule keeps the snap reference stable when gap evening and collision pushes interact over several passes.
+1. **Rows.** Sort target boxes by `(top, left, id)`. Greedily open a row with the first box. A box joins the current row when `|top − rowTop| <= min(40, 0.25 × min(box height, height of the row's first box))`; otherwise open another row. A row whose tops span less than `1 - 1e-7` canvas units already counts as aligned, so snapping leaves every member put. Otherwise, use the member with the smallest Guid as a stable representative: it stays put during snapping, and each other member takes the whole-unit `Round` translation toward its top. The resulting tops span less than one unit.
+2. **Columns.** Sort all target lefts ascending. Greedily cluster lefts within `25` of the current cluster's smallest left. A cluster whose lefts span less than `1 - 1e-7` canvas units already counts as aligned, so snapping leaves every member put. Otherwise, use the member with the smallest Guid as a stable representative and apply whole-unit `Round` translations toward its left. Snapped edges count as aligned within one unit; a snap only moves groups in a row or cluster whose edges differ by one unit or more (with the same `1e-7` comparison epsilon). The representative rule keeps the snap reference stable when gap evening and collision pushes interact over several passes.
 3. **Placement in reading order.** Process rows top to bottom and members left to right (id breaks ties). The placed set `P` starts with all obstacles.
-   - **Vertical, per row.** Start at the current smallest row top `t`. For each member `m`, find maximum bottom `a` among items in `P` that overlap its snapped horizontal extent and have `top < t`. With none, `t_m = t`. Otherwise, `t_m = a + GY` when `t − a < 2·GY`, or `t_m = t` for larger gaps. The requested row top is `max(t_m)`. When this changes the row top, convert it for each member to a whole-unit translation from that member's starting box using `Ceiling(requestedTop - startingTop - 1e-7)`; otherwise retain its snapped top. Small evened vertical gaps land in `[GY, GY + 1)` where the other members allow it, and larger gaps stay.
-   - **Horizontal, per member of the same row only.** Start at snapped left `x`. Only earlier members of this snapped row may even a horizontal gap or push this member right. Find their maximum right `b`; when `x − b < 2·GX`, request `x = b + GX` and apply `Ceiling(x - startingLeft - 1e-7)`. This includes both gap evening and collision pushes, with resulting gaps in `[GX, GX + 1)`. Fixed obstacles and groups in other rows never push a member right.
+   - **Vertical, per row.** Start at the current smallest row top `t`. For each member `m`, find maximum bottom `a` among items in `P` that overlap its snapped horizontal extent and have `top < t`. With none, `t_m = t`. Otherwise, `t_m = a + GY` when `t − a < max(80, GY)`, or `t_m = t` for larger gaps. The requested row top is `max(t_m)`. When this changes the row top, convert it for each member to a whole-unit translation from that member's starting box using `Ceiling(requestedTop - startingTop - 1e-7)`; otherwise retain its snapped top. Small evened vertical gaps land in `[GY, GY + 1)` where the other members allow it, and larger gaps stay.
+   - **Horizontal, per member of the same row only.** Start at snapped left `x`. Only earlier members of this snapped row may even a horizontal gap or push this member right. Find their maximum right `b`; when `x − b < max(100, GX)`, request `x = b + GX` and apply `Ceiling(x - startingLeft - 1e-7)`. This includes both gap evening and collision pushes, with resulting gaps in `[GX, GX + 1)`. Fixed obstacles and groups in other rows never push a member right.
    - **Downward clearance, per whole row.** After horizontal placement, compare every member with all fixed obstacles and already placed rows. Whenever both horizontal clearance is below GX and vertical clearance is below GY, push the entire row down until its colliding members are below those boxes with GY clearance. Use the largest required whole-unit `Ceiling(... - 1e-7)` translation, recompute every member and repeat until clear. This includes obstacles below a member that it grew into. Growth into a later row pushes that later row down when it is placed. Keep each row together and retain column snapping, so a vertical stack stays left-aligned. Exact GX or GY clearance is permitted with the `1e-7` comparison epsilon. Add the completed row to `P`.
 4. **Loop.** Repeat steps 1–3 from the resulting boxes until no whole-unit translation changes, at most five passes. If the fifth pass still moves anything, keep that result and log `Unstable: format-all tidy did not settle within five passes; kept the last result.`
-5. **Move direction.** Except for snapping (at most GX/2 horizontally or the row snap vertically) and gap evening (a gap under 2× becomes a gap in `[G, G + 1)`), only same-row neighbours can move right; collisions with everything else move the row down.
+5. **Move direction.** Except for snapping (at most 25 horizontally or the row snap vertically) and gap evening (a gap within reach becomes a gap in `[G, G + 1)`), only same-row neighbours can move right; collisions with everything else move the row down.
 
 **Wire-aware rigid placement (implemented subset, 2026-11-12).** Capture every physical wire once, with both owning object ids and absolute grip X (unknown geometry remains in connectivity, but contributes no X bound). Use the strict `BackwardWires` predicate to omit every wire that was already backward. An outside object without a moving owner is a fixed bound. A wire between moving roots becomes a difference constraint on the two roots' final horizontal translations, including roots in different rows. These constraints account for each endpoint's composed inner displacement. Initially require 20 px for wires that already had at least 20 px; other forward wires require zero clearance. If the complete 20 px system is infeasible, retry with just the forward tier. This is an all-or-nothing clearance retry, not an optimisation over individual clearance violations.
 
@@ -339,7 +343,7 @@ Compose each root's final translation with its inner formatting into one pivot p
 
 All measured on the applied, remeasured layout, not on the solver's internal numbers.
 
-- **Idempotent**: FF on a freshly formatted target emits zero moves.
+- **Idempotent**: FF on a freshly formatted target emits zero moves and zero resizes.
 - **Deterministic**: the same snapshot gives the same moves in the same order.
 - **No overlaps** among the target's own nodes.
 - **Left-to-right dataflow**: for every internal edge, `left(from) < left(to)`.
@@ -348,7 +352,7 @@ All measured on the applied, remeasured layout, not on the solver's internal num
 
 Crossings are a reported metric, logged before and after, not a guarantee. The before and after layouts have different columns and the counts are not strictly comparable.
 
-**Backward wires** are also a reported metric, not an unconditional guarantee: output grip X strictly greater than input grip X. The host counts every physical wire touching the formatted target (selected objects for a flat selection, or objects inside the formatted groups plus satellites enrolled by format all), whether or not that object moves, including internal wires and wires between different format-all roots, once per wire. Before measurement and application, add satellite objects from the solver's complete `Tops` map to the host target map; this includes enrolled satellites with no emitted move. `FormatApplier` already accepts physical loose objects in its one pivot undo event and verified rollback, so it requires no separate satellite apply pass. It applies both endpoints' final composed horizontal displacements; objects absent from the map stay fixed. Unknown grip X is ignored. Successful applied formats, including successful no-ops, log `Backward wires: <before> -> <after>`, followed by ` (<created> new)` when a forward wire became backward. Status and the feedback pill append ` · <created> new backward wire(s)` only when created is positive. With zero created their existing text is unchanged. A no-op reports `Backward wires: n -> n` for the unchanged target and creates no undo record. Wires between two objects outside the target are excluded. Refused, failed and rolled-back formats emit no backward-wire line because no final layout was measured. First-tap hints that preserve previous outputs still preserve them.
+**Backward wires** are also a reported metric, not an unconditional guarantee: output grip X strictly greater than input grip X. The host counts every physical wire touching the formatted target (selected objects for a flat selection, or objects inside the formatted groups plus satellites enrolled by format all), whether or not that object moves, including internal wires and wires between different format-all roots, once per wire. Before measurement and application, add satellite objects from the solver's complete `Tops` map to the host target map; this includes enrolled satellites with no emitted move. `FormatApplier` already accepts physical loose objects in its one undo event and verified rollback, so it requires no separate satellite apply pass. The count includes a resized panel’s change in output grip X and both endpoints' final horizontal displacements; objects absent from the map stay fixed. Unknown grip X is ignored. Successful applied formats, including successful no-ops, log `Backward wires: <before> -> <after>`, followed by ` (<created> new)` when a forward wire became backward. Status and the feedback pill append ` · <created> new backward wire(s)` only when created is positive. With zero created their existing text is unchanged. A no-op reports `Backward wires: n -> n` for the unchanged target and creates no undo record. Wires between two objects outside the target are excluded. Refused, failed and rolled-back formats emit no backward-wire line because no final layout was measured. First-tap hints that preserve previous outputs still preserve them.
 
 ### 5.11 Worked example
 
@@ -369,12 +373,12 @@ Sequence on the second tap:
 1. Resolve the target (section 3). Refuse `[lock]`.
 2. Validate: ownership, cycles, valid bounds. On failure, show the diagnostic in the pill and log, move nothing, record nothing.
 3. Snapshot on the UI thread, then solve.
-4. **Build one pivot undo action per moved member before writing any pivot.** Pivot actions capture the pivot at construction, so building them afterwards would record the formatted state.
-5. Write pivots, call `ExpireLayout` on each moved object, then `ExpireCaches` on every affected group so group bounds refresh.
-6. Remeasure. If any member's applied pivot is not what the solver emitted, revert every pivot and record nothing.
-7. Add the actions to the one record named `Format selection`, `Format groups` or `Format all groups`, refresh the canvas, and update the pill (for example, `Formatted groups · 11 moves`).
+4. Build one undo record before writing anything. Use a `GH_LayoutAction` for each resized panel. It captures both pivot and bounds. Use a pivot action for each other moved object.
+5. Apply pivots and panel sizes together, refresh layouts and expire affected group caches.
+6. Verify pivots and sizes. On failure, restore the original layout and record nothing.
+7. Record the event as `Format selection`, `Format groups` or `Format all groups`. Refresh the canvas and pill. Status can read `Formatted selection · 0 moves · 1 panel resized`. A second run with no changes creates no record. `Moves` counts only moves. Diagnostics include the count `ResizedPanels` and omit panel content.
 
-**HopperGroup.** HopperFormat only moves objects and never changes group membership. HopperGroup works out membership from position: it keeps settled positions and exit outlines from the last drop, and may treat other movement as an external move to reconcile on the next drag.
+**HopperGroup.** HopperFormat never changes group membership. HopperGroup works out membership from position: it keeps settled positions and exit outlines from the last drop, and may treat other movement as an external move to reconcile on the next drag.
 
 A handshake in HopperGroup was considered and is **not planned** (owner decision, 2026-11-08: formatting should not affect grouping). If it is ever needed, the right model is HopperGroup's Undo/Redo path, which accepts the current layout. Its Refresh is not, because Refresh recalculates membership from position.
 
@@ -394,7 +398,7 @@ Headless console runner, same shape as HopperGroup's:
 - Property tests over random DAGs for every guarantee in 5.10, including the snapshot, apply, remeasure, solve-again loop.
 - Golden tests: the worked example, a diamond, a fan-in of eight sliders, a long chain, a tall multi-input component, an orphan panel, an island.
 - Validation tests: overlapping membership refused, cycle refused, empty bounds reported.
-- Undo tests on a simulated document: one record, Undo restores every pivot, Redo reapplies, nothing recorded on failure.
+- Undo tests on a simulated document: one record, Undo restores every pivot and panel size, Redo reapplies, nothing recorded on failure.
 - Windows input tests for the FF gesture, adapted from HopperGroup's.
 
 Live Rhino checklist before release: FF with HopperGroup installed, then a drag of a formatted member, then Undo. Auto-pan, clusters, scribbles, custom attributes, high-DPI bounds.
@@ -424,7 +428,7 @@ Once a group is formatted, it can be drawn as a single box with its external inp
 ## 12. Open questions
 
 Resolved:
-- **Gaps:** 30/16/6 inside groups; `GroupGapX = 50` and `GroupGapY = 40` between groups.
+- **Gaps:** 24/16/6 inside groups; `GroupGapX = 36` and `GroupGapY = 28` between groups.
 - **Return constraint:** on by default.
 - **Selection spanning groups:** FF formats each group's contents, then re-plans the groups by dataflow (5.9.3).
 - **Global gesture:** FF with nothing selected formats all groups (F then G was dropped: it clashed with HopperGroup's G).

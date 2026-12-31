@@ -10,7 +10,7 @@ using Grasshopper.Kernel.Special;
 using HopperFormat;
 using HopperFormat.Layout;
 
-internal static class SessionTests
+internal static partial class SessionTests
 {
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint key, uint mode);
@@ -94,7 +94,7 @@ internal static class SessionTests
             var lines = f.Session.Diagnostics.Report().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
             Assert(lines.SequenceEqual(new[] { "HopperFormat diagnostics v1", $"Version={typeof(FormatDiagnostics).Assembly.GetName().Version}",
                 "Command=Selection", "Stage=Capture", "Outcome=Refused", "Failure=Overlap",
-                "FirstOverlap=Node", "SelectionCandidates=3", "CaptureWarnings=0", "AppliedMoves=0" }), "unexpected detail in exported selection report");
+                "FirstOverlap=Node", "SelectionCandidates=3", "CaptureWarnings=0", "AppliedMoves=0", "ResizedPanels=0" }), "unexpected detail in exported selection report");
             f.Session.RunAll();
             report = f.Session.Diagnostics.Report();
             Assert(report.Contains("SkippedGroups=2") && report.Contains("Failure=Overlap") && !report.Contains("PRIVATE")
@@ -199,6 +199,7 @@ internal static class SessionTests
             f.Document.UndoUtil.Reject = false; f.Session.Run(); f.Session.Run();
             Assert(f.Session.Diagnostics.Report().Contains("Outcome=NoChanges"), "successful retry left stale failure");
         });
+        PanelTests(form);
         return _failures;
     }
 

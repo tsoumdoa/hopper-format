@@ -1017,7 +1017,7 @@ namespace HopperFormat.Layout
                 var levelNodes = new Node[units.Length];
                 for (int i = 0; i < units.Length; i++) levelNodes[i] = units[i].Node;
                 var level = new Snapshot { Nodes = levelNodes, Edges = edges,
-                    Inbound = inbound, Outbound = outbound, Options = snapshot.Options };
+                    Inbound = inbound, Outbound = outbound, Options = scope == null ? snapshot.Options : snapshot.Options.InsideGroup() };
                 var result = LayoutSolver.Solve(level);
                 if (!result.Success) throw new HierarchyFailure(result.FailureKind, label + ": contracted graph: " + result.Diagnostic);
                 unstable |= result.Unstable; rounds = Math.Max(rounds, result.Rounds);

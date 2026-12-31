@@ -21,7 +21,8 @@ namespace HopperFormat.Layout
     public static class BackwardWires
     {
         // One entry per physical wire. Missing displacements mean fixed objects.
-        public static BackwardWireCounts Count(IEnumerable<WireX> wires, IReadOnlyDictionary<Guid, double> displacements)
+        public static BackwardWireCounts Count(IEnumerable<WireX> wires, IReadOnlyDictionary<Guid, double> displacements,
+            IReadOnlyDictionary<Guid, double> widthChanges = null)
         {
             int before = 0, after = 0, created = 0;
             foreach (var wire in wires)
@@ -29,6 +30,8 @@ namespace HopperFormat.Layout
                 if (!Graph.Finite(wire.OutputGripX) || !Graph.Finite(wire.InputGripX)) continue;
                 displacements.TryGetValue(wire.From, out double fromDx);
                 displacements.TryGetValue(wire.To, out double toDx);
+                // A panel's input stays on the left edge. Only its output follows the new width.
+                if (widthChanges != null) fromDx += widthChanges.GetValueOrDefault(wire.From);
                 bool was = wire.OutputGripX > wire.InputGripX;
                 bool now = wire.OutputGripX + fromDx > wire.InputGripX + toDx;
                 if (was) before++;

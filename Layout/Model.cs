@@ -81,12 +81,20 @@ namespace HopperFormat.Layout
 
     public sealed class Options
     {
-        public double GapX { get; set; } = 30;
+        public double GapX { get; set; } = 24;
         public double GapY { get; set; } = 16;
         public double StackGap { get; set; } = 6;
-        public double GroupGapX { get; set; } = 50;
-        public double GroupGapY { get; set; } = 40;
+        public double GroupGapX { get; set; } = 36;
+        public double GroupGapY { get; set; } = 28;
         public bool ReturnConstraint { get; set; } = true;
+
+        internal Options InsideGroup()
+        {
+            var inner = (Options)MemberwiseClone();
+            inner.GroupGapX = GapX;
+            inner.GroupGapY = GapY;
+            return inner;
+        }
     }
 
     public sealed class Snapshot
@@ -107,7 +115,7 @@ namespace HopperFormat.Layout
     public enum FailureKind
     {
         None, Overlap, Locked, Other, MembershipCycle, WireCycle, WireLimit,
-        InvalidGaps, InvalidInput, NoTargets, PivotMismatch, UndoRejected
+        InvalidGaps, InvalidInput, NoTargets, PivotMismatch, UndoRejected, SizeMismatch
     }
 
     public sealed class Result

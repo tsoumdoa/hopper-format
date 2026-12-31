@@ -67,7 +67,7 @@ internal static class FormatAllWireTests
         }
         var fixedObstacles = s.Obstacles.ToList();
         foreach (var n in s.LooseObjects.Where(n => r.Tops.ContainsKey(n.Id))) fixedObstacles.Remove(n.Bounds);
-        bool Clear(Box a, Box b) => a.Right <= b.X - 50 + 1e-7 || b.Right <= a.X - 50 + 1e-7 || a.Bottom <= b.Y - 40 + 1e-7 || b.Bottom <= a.Y - 40 + 1e-7;
+        bool Clear(Box a, Box b) => a.Right <= b.X - s.Options.GroupGapX + 1e-7 || b.Right <= a.X - s.Options.GroupGapX + 1e-7 || a.Bottom <= b.Y - s.Options.GroupGapY + 1e-7 || b.Bottom <= a.Y - s.Options.GroupGapY + 1e-7;
         foreach (var a in all) foreach (var b in fixedObstacles) Assert(Clear(a, b), label + " fixed-obstacle clearance");
         foreach (var a in r.GroupBoxes) foreach (var b in r.GroupBoxes.Where(p => p.Key != a.Key)) Assert(Clear(a.Value, b.Value), label + " group clearance");
         return r;
@@ -105,6 +105,12 @@ internal static class FormatAllWireTests
     internal static int Run() {
         int failures = 0;
         void Check(string name, Action test) { try { test(); Console.WriteLine("PASS " + name); } catch (Exception e) { failures++; Console.WriteLine("FAIL " + name + ": " + e.Message); } }
+        Check("Format all closes a 90-unit horizontal gap to 36", () => {
+            var left = Group(1, Node(100, 0, 0));
+            var right = Group(2, Node(200, 170, 0));
+            var r = Verify(new FormatAllSnapshot { Targets = new[] { left, right } }, "close-up");
+            Assert(r.GroupBoxes[right.Id].X - r.GroupBoxes[left.Id].Right == 36, "90-unit gap left open");
+        });
         Check("Format all: parallel threshold preserves ordered moves and logs", () => {
             var scene = Scene(17, false, 4, 16);
             var first = Verify(scene, "parallel");
@@ -125,10 +131,10 @@ internal static class FormatAllWireTests
         });
         Check("Format all falls back when two wired groups cannot keep preferred wire clearance", () => {
             var left = Group(2, Node(200, 0, 0), Node(201, 112, 0));
-            var right = Group(1, Node(100, 242, 0), Node(101, 349, 0));
+            var right = Group(1, Node(100, 228, 0), Node(101, 329, 0));
             var loose = new[] {
                 new NonNodeMember { Id = Id(300), Bounds = new Box(12,-120,80,40) },
-                new NonNodeMember { Id = Id(301), Bounds = new Box(449,-120,80,40) } };
+                new NonNodeMember { Id = Id(301), Bounds = new Box(429,-120,80,40) } };
             var s = new FormatAllSnapshot { Targets = new[] { left, right }, LooseObjects = loose,
                 Obstacles = loose.Select(n => n.Bounds).ToArray() };
             s.Wires = new[] { Wire(s, Id(100), Id(101)), Wire(s, Id(200), Id(201)),

@@ -596,6 +596,8 @@ namespace HopperFormat.Layout
 
     public static class GroupTidy
     {
+        private const double CloseUpX = 100, CloseUpY = 80;
+        private const double ColumnSnap = 25, RowSnap = 40;
         private const double Epsilon = 1e-7;
         private sealed class Row
         {
@@ -619,6 +621,7 @@ namespace HopperFormat.Layout
                 if (!FormatAllSolver.Measurable(obstacles[i]))
                     return new Result { Diagnostic = "Group and obstacle bounds must be finite and measurable." };
 
+            double reachX = Math.Max(CloseUpX, gx), reachY = Math.Max(CloseUpY, gy);
             int count = targets.Count;
             // Pre-tag boxes (raw groups unioned with satellites) define rows,
             // columns and snap references. Tags participate only in clearance.
@@ -665,7 +668,7 @@ namespace HopperFormat.Layout
                     var id = orderY[i];
                     var b = boxes[id];
                     var row = rows.Count > 0 ? rows[rows.Count - 1] : null;
-                    if (row == null || Math.Abs(b.Y - row.Top) > Math.Min(gy, .25 * Math.Min(b.Height, row.FirstHeight)) + Epsilon)
+                    if (row == null || Math.Abs(b.Y - row.Top) > Math.Min(RowSnap, .25 * Math.Min(b.Height, row.FirstHeight)) + Epsilon)
                     {
                         row = new Row { Top = b.Y, FirstHeight = b.Height };
                         rows.Add(row);
@@ -687,7 +690,7 @@ namespace HopperFormat.Layout
                     {
                         var id = orderX[i];
                         var column = columns.Count > 0 ? columns[columns.Count - 1] : null;
-                        if (column == null || boxes[id].X - boxes[column[0]].X > gx / 2 + Epsilon)
+                        if (column == null || boxes[id].X - boxes[column[0]].X > ColumnSnap + Epsilon)
                         {
                             column = new List<Guid>(); columns.Add(column);
                         }
@@ -791,7 +794,7 @@ namespace HopperFormat.Layout
                                 maxAboveBottom = p.Bottom;
                         }
                         double candTop = maxAboveBottom == double.NegativeInfinity ? row.Top
-                            : (row.Top - res.Top - maxAboveBottom < 2 * gy - Epsilon ? maxAboveBottom + gy + res.Top : row.Top);
+                            : (row.Top - res.Top - maxAboveBottom < reachY - Epsilon ? maxAboveBottom + gy + res.Top : row.Top);
                         if (candTop > top) top = candTop;
                     }
                     bool aligned = maxY - row.Top < 1 - Epsilon;
@@ -817,7 +820,7 @@ namespace HopperFormat.Layout
                         if (!constrained && i > 0)
                         {
                             double leftRes = reserve[id].Left;
-                            if (x - leftRes - maxSameRowRight < 2 * gx - Epsilon) x = GapX(id, maxSameRowRight + gx + leftRes);
+                            if (x - leftRes - maxSameRowRight < reachX - Epsilon) x = GapX(id, maxSameRowRight + gx + leftRes);
                         }
                         var resultBox = new Box(x, y, b.Width, b.Height);
                         var fp = Footprint(id, resultBox);
