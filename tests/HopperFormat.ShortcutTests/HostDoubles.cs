@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using Grasshopper.Kernel.Undo;
 using Grasshopper.Kernel.Undo.Actions;
 
 namespace Grasshopper.Kernel
@@ -133,6 +134,8 @@ namespace Grasshopper.Kernel
 
     internal sealed class GH_Document
     {
+        internal bool IsModified;
+        internal void Modified() => IsModified = true;
         internal bool FailSolutionState;
         internal GH_ProcessStep SolutionState => FailSolutionState
             ? throw new InvalidOperationException("injected solution state failure") : GH_ProcessStep.PostProcess;
@@ -147,37 +150,15 @@ namespace Grasshopper.Kernel
             return Selection.ToList();
         }
     }
-    internal sealed class TestUndoRecord
-    {
-        internal string Name;
-        internal Dictionary<IGH_DocumentObject, PointF> Before;
-        internal readonly List<GH_LayoutAction> Layouts = new List<GH_LayoutAction>();
-        internal void AddAction(GH_LayoutAction action) => Layouts.Add(action);
-        // Undo runs the actions in reverse order, redo in forward order.
-        internal void Undo() { foreach (var action in Layouts.AsEnumerable().Reverse()) action.Swap(); SwapPivots(); }
-        internal void Redo() { SwapPivots(); foreach (var action in Layouts) action.Swap(); }
-        private void SwapPivots()
-        {
-            foreach (var obj in Before.Keys)
-            {
-                (obj.Attributes.Pivot, Before[obj]) = (Before[obj], obj.Attributes.Pivot);
-                obj.Attributes.PerformLayout();
-            }
-        }
-    }
     internal sealed class TestUndo
     {
         internal int Creates;
         internal bool Reject;
         internal Action OnRecord;
-        internal readonly List<TestUndoRecord> Records = new List<TestUndoRecord>();
-        internal TestUndoRecord CreatePivotEvent(string name, IEnumerable<IGH_DocumentObject> objects)
+        internal readonly List<GH_UndoRecord> Records = new List<GH_UndoRecord>();
+        internal Guid RecordEvent(GH_UndoRecord record)
         {
             Creates++;
-            return new TestUndoRecord { Name = name, Before = objects.ToDictionary(obj => obj, obj => obj.Attributes.Pivot) };
-        }
-        internal Guid RecordEvent(TestUndoRecord record)
-        {
             OnRecord?.Invoke();
             if (Reject) return Guid.Empty;
             Records.Add(record);
@@ -186,22 +167,54 @@ namespace Grasshopper.Kernel
     }
 }
 
+namespace Grasshopper.Kernel.Undo
+{
+    internal class GH_UndoRecord(string name)
+    {
+        internal string Name => name;
+        internal readonly Dictionary<IGH_DocumentObject, PointF> Before = new();
+        internal readonly List<GH_LayoutAction> Layouts = new();
+        private readonly List<GH_ObjectUndoAction> actions = new();
+        internal void AddAction(GH_ObjectUndoAction action)
+        {
+            actions.Add(action);
+            if (action is GH_LayoutAction layout) Layouts.Add(layout);
+            else Before.Add(action.Target, action.Target.Attributes.Pivot);
+        }
+        internal void Undo(GH_Document doc) { foreach (var action in actions.AsEnumerable().Reverse()) action.Undo(doc); }
+        internal void Redo(GH_Document doc) { foreach (var action in actions) action.Redo(doc); }
+    }
+}
+
 namespace Grasshopper.Kernel.Undo.Actions
 {
-    internal sealed class GH_LayoutAction
+    internal abstract class GH_ObjectUndoAction(IGH_DocumentObject obj)
     {
-        private readonly IGH_DocumentObject obj;
-        private PointF pivot;
-        private RectangleF bounds;
-        internal GH_LayoutAction(IGH_DocumentObject obj)
+        internal IGH_DocumentObject Target => obj;
+        internal void Undo(GH_Document doc) => Object_Undo(doc, obj);
+        internal void Redo(GH_Document doc) => Object_Redo(doc, obj);
+        protected abstract void Object_Undo(GH_Document doc, IGH_DocumentObject target);
+        protected virtual void Object_Redo(GH_Document doc, IGH_DocumentObject target) => Object_Undo(doc, target);
+    }
+
+    internal class GH_PivotAction(IGH_DocumentObject obj) : GH_ObjectUndoAction(obj)
+    {
+        private PointF pivot = obj.Attributes.Pivot;
+        protected override void Object_Undo(GH_Document doc, IGH_DocumentObject target)
         {
-            this.obj = obj;
-            pivot = obj.Attributes.Pivot;
-            bounds = obj.Attributes.Bounds;
+            var a = target.Attributes;
+            (a.Pivot, pivot) = (pivot, a.Pivot);
+            a.PerformLayout();
         }
-        internal void Swap()
+    }
+
+    internal class GH_LayoutAction(IGH_DocumentObject obj) : GH_ObjectUndoAction(obj)
+    {
+        private PointF pivot = obj.Attributes.Pivot;
+        private RectangleF bounds = obj.Attributes.Bounds;
+        protected override void Object_Undo(GH_Document doc, IGH_DocumentObject target)
         {
-            var a = obj.Attributes;
+            var a = target.Attributes;
             (a.Pivot, pivot) = (pivot, a.Pivot);
             (a.Bounds, bounds) = (bounds, a.Bounds);
             a.PerformLayout();
