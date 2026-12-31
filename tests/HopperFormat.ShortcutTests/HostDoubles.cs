@@ -153,15 +153,18 @@ namespace Grasshopper.Kernel
         internal Dictionary<IGH_DocumentObject, PointF> Before;
         internal readonly List<GH_LayoutAction> Layouts = new List<GH_LayoutAction>();
         internal void AddAction(GH_LayoutAction action) => Layouts.Add(action);
-        internal void Swap()
+        // Undo runs the actions in reverse order, redo in forward order.
+        internal void Undo() { SwapLayouts(); SwapPivots(); }
+        internal void Redo() { SwapPivots(); SwapLayouts(); }
+        private void SwapPivots()
         {
             foreach (var obj in Before.Keys)
             {
                 (obj.Attributes.Pivot, Before[obj]) = (Before[obj], obj.Attributes.Pivot);
                 obj.Attributes.PerformLayout();
             }
-            foreach (var action in Layouts) action.Swap();
         }
+        private void SwapLayouts() { foreach (var action in Layouts) action.Swap(); }
     }
     internal sealed class TestUndo
     {
@@ -219,7 +222,7 @@ namespace Grasshopper.Kernel.Data
         internal readonly List<string> Paths = new List<string>();
         internal readonly List<List<T>> Branches = new List<List<T>>();
         internal int PathCount => Paths.Count;
-        internal bool IsEmpty => Branches.All(branch => branch.Count == 0);
+        internal bool IsEmpty => PathCount == 0;
     }
 }
 
@@ -245,7 +248,8 @@ namespace Grasshopper.Kernel.Special
         internal override void Layout()
         {
             var a = (GH_PanelAttributes)Attributes;
-            a.Bounds = new RectangleF(a.Pivot, a.Bounds.Size);
+            var b = new RectangleF(a.Pivot, a.Bounds.Size);
+            a.Bounds = RectangleF.FromLTRB((float)Math.Floor(b.Left), (float)Math.Floor(b.Top), (float)Math.Floor(b.Right), (float)Math.Floor(b.Bottom));
             a.InputGrip = new PointF(a.Bounds.Left, (float)Math.Floor(a.Bounds.Top + a.Bounds.Height / 2));
             a.OutputGrip = new PointF(a.Bounds.Right, a.InputGrip.Y);
             int count = VolatileData.Branches.Select(branch => branch.Count).DefaultIfEmpty(1).Max();

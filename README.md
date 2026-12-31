@@ -93,7 +93,8 @@ Clear the selection and tap **FF** to format every top-level group, including la
 groups. The first tap previews the eligible group count. Each group formats its
 contents independently, then the visible boxes tidy in place: nearby tops and left
 edges snap together. Horizontal gaps under 100 units close to 36, and vertical
-gaps under 80 close to 28. Larger gaps stay. Only neighbours in the same snapped
+gaps under 80 close to 28. A gap stays wider where a wire would otherwise run
+backward. Larger gaps stay. Only neighbours in the same snapped
 row can push right.
 All other collisions push the whole row down with clearance, including growth
 into objects below it. Column snapping keeps vertical stacks left-aligned.

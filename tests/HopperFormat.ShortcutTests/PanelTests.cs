@@ -68,9 +68,9 @@ internal static partial class SessionTests
                 "resized panel also received a pivot action");
             for (int i = 0; i < 3; i++)
             {
-                record.Swap();
+                record.Undo();
                 Assert(panel.Attributes.Bounds == original && next.Attributes.Pivot == next.InitialPivot, "undo drift");
-                record.Swap();
+                record.Redo();
                 Assert(panel.Attributes.Bounds == final && next.Attributes.Bounds == neighbour, "redo drift");
             }
             f.Session.Run();
@@ -156,6 +156,40 @@ internal static partial class SessionTests
             f.Session.Run();
             Assert(f.Session.Diagnostics.Failure == FailureKind.UndoRejected && panel.Attributes.Bounds == original
                 && f.Second.Attributes.Pivot == f.Second.InitialPivot && f.Document.UndoUtil.Records.Count == 0, "unrecorded resize survived");
+        });
+        Check(form, "Fractional panel positions settle in one run", f =>
+        {
+            var first = SelectPanel(f, "x");
+            var second = SelectPanel(f, "y");
+            first.Attributes.Pivot = new PointF(0, 0); first.Layout();
+            second.Attributes.Pivot = new PointF(200.5f, 80.5f); second.Layout();
+            TestParam.Connect(first, second);
+            f.Document.Selection.Add(first);
+            f.Session.Run();
+            f.Session.Run();
+            Assert(f.Session.Status == "Already formatted", "second run changed a fractional panel: " + f.Session.Status);
+        });
+        Check(form, "A growing panel pushes the group's note aside", f =>
+        {
+            var panel = SelectPanel(f, new string('w', 50));
+            panel.Attributes.Pivot = new PointF(0, 0);
+            panel.Attributes.Bounds = new RectangleF(0, 0, 80, 40); panel.Layout();
+            var note = new TestObject { InitialPivot = new PointF(107, 9) };
+            note.CreateAttributes(); note.Layout();
+            var group = new GH_Group();
+            group.ObjectIDs.AddRange(new[] { panel.InstanceGuid, note.InstanceGuid });
+            f.Document.Objects.AddRange(new IGH_DocumentObject[] { note, group });
+            f.Document.Selection.Add(group);
+            f.Session.Run();
+            Assert(note.Attributes.Bounds.Left >= panel.Attributes.Bounds.Right, "panel covers the note");
+        });
+        Check(form, "A title taller than the maximum leaves the panel size alone", f =>
+        {
+            var panel = SelectPanel(f, "x");
+            panel.NickName = string.Join("\n", Enumerable.Repeat("title", 30));
+            var original = panel.Attributes.Bounds.Size;
+            f.Session.Run();
+            Assert(panel.Attributes.Bounds.Size == original && f.Session.Status == "Already formatted", "oversized title was fitted");
         });
         Check(form, "Backward wire counts use both the old and resized panel output", f =>
         {

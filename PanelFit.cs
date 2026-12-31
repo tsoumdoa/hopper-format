@@ -12,6 +12,8 @@ namespace HopperFormat
     internal static class PanelFit
     {
         private const int MaxWidth = 400, MaxHeight = 300, ScrollBarWidth = 8;
+        // Far more than fits at the maximum size. GDI+ fails on much longer strings.
+        private const int MaxMeasuredLength = 10000;
 
         // Read after PerformLayout so Grasshopper supplies the exact index column
         // (including the digit count of the longest branch).
@@ -25,6 +27,8 @@ namespace HopperFormat
             var title = string.IsNullOrEmpty(panel.NickName) ? Size.Empty
                 : GH_FontServer.MeasureString(panel.NickName, GH_FontServer.StandardAdjusted);
             int titleHeight = title.IsEmpty ? 0 : title.Height + 3;
+            // Grasshopper never draws a panel shorter than its title plus 20.
+            if (titleHeight + 20 > MaxHeight) return null;
             int width = Math.Max(50, title.Width + 6);
             int height = titleHeight + Math.Clamp(attributes.MarginTop, 0, MaxHeight) + 6;
 
@@ -39,8 +43,9 @@ namespace HopperFormat
             int index = attributes.IndexBounds.Width;
             var rows = new List<(string Text, bool Path, int Height)>();
             int minimum = height;
-            foreach (var (text, path) in Items(panel, fill))
+            foreach (var (content, path) in Items(panel, fill))
             {
+                var text = content.Length > MaxMeasuredLength ? content.Substring(0, MaxMeasuredLength) : content;
                 var size = GH_FontServer.MeasureString(text, font);
                 // Match auto-resize's 20 extra units (8 for the scrollbar).
                 width = Math.Max(width, size.Width + inset + (path ? 2 : index) + 12);

@@ -36,6 +36,8 @@ namespace HopperFormat.Layout
         public Vec2 PivotOffset { get; set; }
         public double Width { get; set; }
         public double Height { get; set; }
+        // Size on the canvas before formatting, when a panel is about to be resized.
+        public Vec2? CurrentSize { get; set; }
         // Clearance beyond the alignment box; never changes its alignment edges.
         public Padding Reserve { get; set; }
         // Tag-only labels reserve their whole group box, with ordinary node gaps.

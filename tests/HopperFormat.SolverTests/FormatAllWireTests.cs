@@ -105,6 +105,21 @@ internal static class FormatAllWireTests
     internal static int Run() {
         int failures = 0;
         void Check(string name, Action test) { try { test(); Console.WriteLine("PASS " + name); } catch (Exception e) { failures++; Console.WriteLine("FAIL " + name + ": " + e.Message); } }
+        Check("Format all closes a whole row or stack evenly, wired or not", () => {
+            foreach (bool wired in new[] { false, true })
+                foreach (int gap in new[] { 60, 90 }) {
+                    var row = Enumerable.Range(0, 5).Select(i => Group(i + 1, Node(100 * (i + 1), i * (80 + gap), 0))).ToArray();
+                    var s = new FormatAllSnapshot { Targets = row };
+                    if (wired) s.Wires = Enumerable.Range(1, 4).Select(i => Wire(s, Id(100 * i), Id(100 * (i + 1)))).ToArray();
+                    var r = Verify(s, "row gap " + gap);
+                    for (int i = 0; i < 5; i++) Assert(r.GroupBoxes[Id(i + 1)].X == i * 116, "uneven row, gap " + gap + ", wired " + wired);
+                }
+            foreach (int gap in new[] { 50, 70 }) {
+                var stack = Enumerable.Range(0, 5).Select(i => Group(i + 1, Node(100 * (i + 1), 0, i * (40 + gap)))).ToArray();
+                var r = Verify(new FormatAllSnapshot { Targets = stack }, "stack gap " + gap);
+                for (int i = 0; i < 5; i++) Assert(r.GroupBoxes[Id(i + 1)].Y == i * 68, "uneven stack, gap " + gap);
+            }
+        });
         Check("Format all closes a 90-unit horizontal gap to 36", () => {
             var left = Group(1, Node(100, 0, 0));
             var right = Group(2, Node(200, 170, 0));
@@ -140,7 +155,7 @@ internal static class FormatAllWireTests
             s.Wires = new[] { Wire(s, Id(100), Id(101)), Wire(s, Id(200), Id(201)),
                 Wire(s, Id(300), Id(201)), Wire(s, Id(101), Id(301)), Wire(s, Id(300), Id(301)) };
             var r = Verify(s, "infeasible wire clearance");
-            Assert(r.WireFallback && r.Moves.Count == 2 && BackwardWires.Count(s.Wires, Dx(s,r)).Created == 0, "unexpected fallback");
+            Assert(r.WireFallback && r.Moves.Count == 3 && BackwardWires.Count(s.Wires, Dx(s,r)).Created == 0, "unexpected fallback");
         });
         Check("Horizontal constraints: exact L1 optima and hard-cycle infeasibility", () => {
             Assert(HorizontalConstraints.Solve(new[] { Id(1), Id(2) }, new[] {
