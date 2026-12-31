@@ -230,7 +230,7 @@ In Rhino 8, run `PackageManager`, search for `hopperformat` and install it.
 You can also close Rhino and run the following command.
 
 ```text
-yak install hopperformat 0.1.4
+yak install hopperformat 0.1.5
 ```
 
 ## Install locally
@@ -239,7 +239,7 @@ Close Rhino first. From the repository root in **Git Bash on Windows**, build,
 test, package, and install locally with:
 
 ```bash
-./scripts/release-yak.sh 0.1.4 --allow-dirty --install
+./scripts/release-yak.sh 0.1.5 --allow-dirty --install
 ```
 
 The script replaces an already installed copy of the same version so a rebuilt
@@ -252,7 +252,7 @@ To install the built package manually from PowerShell, run this command from
 the repository root, using the artifact folder as the source:
 
 ```powershell
-& "C:\Program Files\Rhino 8\System\Yak.exe" install --source "$PWD\artifacts\yak" hopperformat 0.1.4
+& "C:\Program Files\Rhino 8\System\Yak.exe" install --source "$PWD\artifacts\yak" hopperformat 0.1.5
 ```
 
 Restart Rhino and open Grasshopper after installation to load the new build.
