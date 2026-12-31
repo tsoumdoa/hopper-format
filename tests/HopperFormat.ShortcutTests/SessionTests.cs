@@ -200,6 +200,7 @@ internal static partial class SessionTests
             Assert(f.Session.Diagnostics.Report().Contains("Outcome=NoChanges"), "successful retry left stale failure");
         });
         PanelTests(form);
+        DrawingPeerTests(form);
         return _failures;
     }
 

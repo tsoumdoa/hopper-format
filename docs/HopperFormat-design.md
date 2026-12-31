@@ -388,7 +388,7 @@ No background triggers exist in phase one. There is nothing to debounce, no re-e
 
 - **HopperGroup**: see section 6. F is free in its hook, but the hook's message handler is G-specific and must be generalised to a registered key rather than copied.
 - **HopperWire**: tighter groups make its length and boundary rules more meaningful. No change.
-- **HopperDraw**: annotations use absolute coordinates and are not members, so they do not move. Its pattern of snapshotting undo actions at press time is the one HopperFormat follows.
+- **HopperDraw**: annotations are document objects with their own pivot. Grouped ones move with their group like other non-node members. Loose ones never move and are fixed obstacles in format all, like other markup. Known limitation: a loose frame drawn around a group therefore pushes the group below it; add the frame to the group to keep them together. Before F eligibility (which can show a hint) the hook sends the canvas `Hopper.Grasshopper.CanvasShortcut.DrawingActive.v1` and stands down on 1. HopperDraw's claimed keys arrive as `KeyObserved.v1` with `0x10000` set in lParam and reset a pending tap.
 - **hoppercode**: the agent can call the same solver in-process through a `gh_format` tool once phase one exists, replacing its size-table placement for groups it creates.
 
 ## 8. Testing

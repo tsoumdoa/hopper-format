@@ -146,7 +146,10 @@ Gaps must be finite and non-negative. Invalid values stop the run with a diagnos
 
 FF is captured only while the canvas is focused and idle, without modifiers or
 mouse buttons. Typing, canvas navigation bindings, and menu shortcuts retain their
-normal behavior. Both F taps are consumed; a held key does not count as two taps.
+normal behavior. While a **HopperDraw** tool, draft or text edit is active, F does
+nothing in HopperFormat and a pending first tap is dropped. This needs a HopperDraw
+version that reports its drawing state; without HopperDraw nothing changes.
+Both F taps are consumed; a held key does not count as two taps.
 
 ## Troubleshooting and sharing diagnostics
 
