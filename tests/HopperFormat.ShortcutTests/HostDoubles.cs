@@ -154,8 +154,8 @@ namespace Grasshopper.Kernel
         internal readonly List<GH_LayoutAction> Layouts = new List<GH_LayoutAction>();
         internal void AddAction(GH_LayoutAction action) => Layouts.Add(action);
         // Undo runs the actions in reverse order, redo in forward order.
-        internal void Undo() { SwapLayouts(); SwapPivots(); }
-        internal void Redo() { SwapPivots(); SwapLayouts(); }
+        internal void Undo() { foreach (var action in Layouts.AsEnumerable().Reverse()) action.Swap(); SwapPivots(); }
+        internal void Redo() { SwapPivots(); foreach (var action in Layouts) action.Swap(); }
         private void SwapPivots()
         {
             foreach (var obj in Before.Keys)
@@ -164,7 +164,6 @@ namespace Grasshopper.Kernel
                 obj.Attributes.PerformLayout();
             }
         }
-        private void SwapLayouts() { foreach (var action in Layouts) action.Swap(); }
     }
     internal sealed class TestUndo
     {

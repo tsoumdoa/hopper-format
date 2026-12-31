@@ -753,6 +753,7 @@ namespace HopperFormat.Layout
                         return HorizontalConstraints.Solve(keys, bounds);
                     }
                     var shifts = Horizontal(true);
+                    bool keepClearance = shifts != null;
                     if (shifts == null)
                     {
                         relaxedClearance = true;
@@ -771,16 +772,17 @@ namespace HopperFormat.Layout
                     // repeated runs cannot drift.
                     void CloseUp(Dictionary<Guid, double> moved)
                     {
-                        var incoming = wires.Bounds(currentFootprints, !relaxedClearance).ToLookup(b => b.To);
+                        var incoming = wires.Bounds(currentFootprints, keepClearance).ToLookup(b => b.To);
                         var pairs = new List<(Guid Previous, Guid Id)>();
                         foreach (var row in rows)
                         {
                             var members = row.Members.OrderBy(id => boxes[id].X + moved[id]).ThenBy(id => id).ToArray();
                             for (int i = 1; i < members.Length; i++)
                             {
-                                double gap = currentFootprints[members[i]].X + moved[members[i]]
-                                    - currentFootprints[members[i - 1]].Right - moved[members[i - 1]];
-                                if (gap < reachX - Epsilon) pairs.Add((members[i - 1], members[i]));
+                                // The solve may already have widened a small gap.
+                                double old = currentFootprints[members[i]].X - currentFootprints[members[i - 1]].Right;
+                                double gap = old + moved[members[i]] - moved[members[i - 1]];
+                                if (gap < reachX - Epsilon || (old >= 0 && old < reachX - Epsilon)) pairs.Add((members[i - 1], members[i]));
                             }
                         }
                         bool closing = true;
@@ -789,10 +791,11 @@ namespace HopperFormat.Layout
                             closing = false;
                             foreach (var (previous, id) in pairs)
                             {
-                                double shift = currentFootprints[previous].Right + moved[previous] + gx - currentFootprints[id].X;
+                                double shift = Math.Ceiling(currentFootprints[previous].Right + moved[previous] + gx
+                                    - currentFootprints[id].X - Epsilon);
+                                // Round wire bounds exactly as the solve does, without tolerance.
                                 foreach (var b in incoming[id])
-                                    shift = Math.Max(shift, b.Gap + (b.From == Guid.Empty ? 0 : moved[b.From]));
-                                shift = Math.Ceiling(shift - Epsilon);
+                                    shift = Math.Max(shift, Math.Ceiling(b.Gap) + (b.From == Guid.Empty ? 0 : moved[b.From]));
                                 if (shift >= moved[id]) continue;
                                 moved[id] = shift;
                                 closing = true;

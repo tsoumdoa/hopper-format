@@ -120,6 +120,27 @@ internal static class FormatAllWireTests
                 for (int i = 0; i < 5; i++) Assert(r.GroupBoxes[Id(i + 1)].Y == i * 68, "uneven stack, gap " + gap);
             }
         });
+        Check("Closing wired gaps respects current clearance, exact wire bounds and gaps the solve widened", () => {
+            FormatAllTarget At(int id, double x, double y, double height = 40) {
+                var n = Node(100 * id, x, y); n.Height = height; return Group(id, n);
+            }
+            static WireX In(double from, int id, double to) => new WireX(Guid.Empty, from, Id(100 * id), to);
+            static WireX Out(int id, double from, double to) => new WireX(Id(100 * id), from, Guid.Empty, to);
+            var s = new FormatAllSnapshot { Targets = new[] { At(1, -160, -21, 80), At(2, 0, 0, 80), At(3, 100, 0) },
+                Obstacles = new[] { new Box(-160, -88, 80, 40) }, Wires = new[] { In(-20, 2, 0), Out(3, 180, 200) } };
+            var r = Verify(s, "clearance after an earlier relaxed pass");
+            Assert(r.Tops[Id(200)].X >= 0, "lost the 20 unit clearance");
+            foreach (double x in new double[] { 15, 35 }) {
+                double grip = (float)5e-8;
+                s = new FormatAllSnapshot { Targets = new[] { At(1, x - 140, 0), At(2, x, 0) }, Wires = new[] { In(grip, 2, x) } };
+                r = Verify(s, "tiny wire grip at " + x);
+                Assert(r.Tops[Id(200)].X >= grip + (x >= 20 + grip ? 20 : 0), "wire bound rounded down");
+            }
+            s = new FormatAllSnapshot { Targets = new[] { At(1, 0, 0), At(2, 170, 0), At(3, 80, 300), At(4, 170, 300) },
+                Wires = new[] { new WireX(Id(100), 80, Id(300), 80), Out(4, 250, 250) } };
+            r = Verify(s, "gap widened by the solve");
+            Assert(r.GroupBoxes[Id(2)].X - r.GroupBoxes[Id(1)].Right == 36, "widened gap stayed open");
+        });
         Check("Format all closes a 90-unit horizontal gap to 36", () => {
             var left = Group(1, Node(100, 0, 0));
             var right = Group(2, Node(200, 170, 0));

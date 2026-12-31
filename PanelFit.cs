@@ -25,7 +25,7 @@ namespace HopperFormat
             var font = panel.Properties.Font;
             bool fill = user && panel.Properties.Multiline;
             var title = string.IsNullOrEmpty(panel.NickName) ? Size.Empty
-                : GH_FontServer.MeasureString(panel.NickName, GH_FontServer.StandardAdjusted);
+                : GH_FontServer.MeasureString(Bounded(panel.NickName), GH_FontServer.StandardAdjusted);
             int titleHeight = title.IsEmpty ? 0 : title.Height + 3;
             // Grasshopper never draws a panel shorter than its title plus 20.
             if (titleHeight + 20 > MaxHeight) return null;
@@ -45,7 +45,7 @@ namespace HopperFormat
             int minimum = height;
             foreach (var (content, path) in Items(panel, fill))
             {
-                var text = content.Length > MaxMeasuredLength ? content.Substring(0, MaxMeasuredLength) : content;
+                var text = Bounded(content);
                 var size = GH_FontServer.MeasureString(text, font);
                 // Match auto-resize's 20 extra units (8 for the scrollbar).
                 width = Math.Max(width, size.Width + inset + (path ? 2 : index) + 12);
@@ -96,6 +96,7 @@ namespace HopperFormat
             }
         }
 
+        private static string Bounded(string text) => text.Length > MaxMeasuredLength ? text.Substring(0, MaxMeasuredLength) : text;
         private static string Entry(string value) => value == null ? "<null>" : value.Length == 0 ? "<empty>" : value;
     }
 }
