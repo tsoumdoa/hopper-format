@@ -214,7 +214,14 @@ internal static partial class SessionTests
                 f.Document.IsModified = false; // Saved.
                 Format();
                 Assert(f.Session.Diagnostics.Outcome == FormatOutcome.NoChanges && !f.Document.IsModified, "a no-op marked the document");
-                f.Document.UndoUtil.Records.Single().Undo();
+                var record = f.Document.UndoUtil.Records.Single();
+                record.Undo(f.Document);
+                Assert(f.Document.IsModified, "undo of a saved format stayed clean");
+                f.Document.IsModified = false;
+                record.Redo(f.Document);
+                Assert(f.Document.IsModified, "redo of a saved undo stayed clean");
+                record.Undo(f.Document);
+                f.Document.IsModified = false;
                 Format();
                 Assert(f.Session.LastMoves > 0 && f.Document.IsModified, "formatting again after undo left the document unmodified");
             });

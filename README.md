@@ -41,7 +41,9 @@ Each run that moves or resizes objects creates **one undo record**, named `Forma
 The formatter checks positions and panel sizes after applying them. If that
 fails, it restores the original layout and records no undo event.
 A run that changes something also marks the document as modified, so Grasshopper asks to
-save it on close.
+save it on close. Undo and Redo of a format do the same when they change the layout.
+HopperGroup can read the moved and resized object IDs from the undo record, so
+formatting a different selection does not accept an unrelated pending move.
 An already formatted selection reports `Already formatted` and creates no record.
 Status counts resized panels separately from moves. Output updates are scheduled.
 

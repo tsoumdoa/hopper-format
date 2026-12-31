@@ -3,11 +3,45 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using Grasshopper.Kernel;
+using Grasshopper.Kernel.Undo;
 using Grasshopper.Kernel.Undo.Actions;
 using HopperFormat.Layout;
 
 namespace HopperFormat
 {
+    // HopperGroup can read these IDs without a reference to this assembly.
+    // Keep the payload on the record so pending moves outside the layout stay independent.
+    internal sealed class FormatUndoRecord(string name, Guid[] ids) : GH_UndoRecord(name)
+    {
+        public Guid[] HopperLayoutObjectIds => (Guid[])ids.Clone();
+
+        // Native pivot and layout swaps leave saved documents clean. Only mark
+        // our own changes, including redo (the inverse is the same swap).
+        internal sealed class Pivot(IGH_DocumentObject target) : GH_PivotAction(target)
+        {
+            protected override void Object_Undo(GH_Document doc, IGH_DocumentObject obj)
+            {
+                var before = obj.Attributes.Pivot;
+                base.Object_Undo(doc, obj);
+                if (before != obj.Attributes.Pivot) doc.Modified();
+            }
+
+            protected override void Object_Redo(GH_Document doc, IGH_DocumentObject obj) => Object_Undo(doc, obj);
+        }
+
+        internal sealed class Resize(IGH_DocumentObject target) : GH_LayoutAction(target)
+        {
+            protected override void Object_Undo(GH_Document doc, IGH_DocumentObject obj)
+            {
+                var before = (obj.Attributes.Pivot, obj.Attributes.Bounds);
+                base.Object_Undo(doc, obj);
+                if (before != (obj.Attributes.Pivot, obj.Attributes.Bounds)) doc.Modified();
+            }
+
+            protected override void Object_Redo(GH_Document doc, IGH_DocumentObject obj) => Object_Undo(doc, obj);
+        }
+    }
+
     internal static class FormatApplier
     {
         internal static bool Apply(GH_Document document, IReadOnlyList<Move> moves,
@@ -31,10 +65,11 @@ namespace HopperFormat
             var groups = (membership ?? new GroupMembership.Index(document)).Ancestors(targets.Keys);
             // A layout action swaps both pivot and bounds on each undo/redo.
             var pivotOnly = targets.Keys.Where(id => panelSizes?.ContainsKey(id) != true).Select(id => objects[id]);
-            var record = document.UndoUtil.CreatePivotEvent(
-                formatAll ? "Format all groups" : containsGroups ? "Format groups" : "Format selection", pivotOnly);
+            var record = new FormatUndoRecord(
+                formatAll ? "Format all groups" : containsGroups ? "Format groups" : "Format selection", targets.Keys.ToArray());
+            foreach (var obj in pivotOnly) record.AddAction(new FormatUndoRecord.Pivot(obj));
             if (resized > 0)
-                foreach (var id in panelSizes.Keys) record.AddAction(new GH_LayoutAction(objects[id]));
+                foreach (var id in panelSizes.Keys) record.AddAction(new FormatUndoRecord.Resize(objects[id]));
 
             var failure = FailureKind.Other;
             try

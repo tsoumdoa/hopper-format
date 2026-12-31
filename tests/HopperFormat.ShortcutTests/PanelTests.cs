@@ -39,6 +39,12 @@ internal static partial class SessionTests
             f.Session.Run();
             Assert(f.Session.Status == "Already formatted" && f.Session.Diagnostics.Report().Contains("ResizedPanels=0")
                 && f.Document.UndoUtil.Records.Count == 1, "repeat changed the panel");
+            f.Document.IsModified = false;
+            record.Undo(f.Document);
+            Assert(f.Document.IsModified && panel.Attributes.Bounds == original, "undo of saved resize stayed clean");
+            f.Document.IsModified = false;
+            record.Redo(f.Document);
+            Assert(f.Document.IsModified && panel.Attributes.Bounds.Size == new Size(50, 22), "redo of saved resize stayed clean");
         });
         Check(form, "Capture predicts final grips and group padding, one undo swaps moves and resizes exactly", f =>
         {
@@ -67,11 +73,14 @@ internal static partial class SessionTests
             var record = f.Document.UndoUtil.Records.Single();
             Assert(record.Name == "Format groups" && record.Layouts.Count == 1 && record.Before.Keys.Single() == next,
                 "resized panel also received a pivot action");
+            var ids = ((FormatUndoRecord)record).HopperLayoutObjectIds;
+            Assert(ids.Length == 2 && ids.Contains(panel.InstanceGuid) && ids.Contains(next.InstanceGuid),
+                "layout IDs should include the resized panel and the moved component exactly once");
             for (int i = 0; i < 3; i++)
             {
-                record.Undo();
+                record.Undo(f.Document);
                 Assert(panel.Attributes.Bounds == original && next.Attributes.Pivot == next.InitialPivot, "undo drift");
-                record.Redo();
+                record.Redo(f.Document);
                 Assert(panel.Attributes.Bounds == final && next.Attributes.Bounds == neighbour, "redo drift");
             }
             f.Session.Run();

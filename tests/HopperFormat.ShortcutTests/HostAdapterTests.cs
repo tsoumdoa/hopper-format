@@ -27,6 +27,23 @@ internal static class HostAdapterTests
                 && record.Before.All(pair => pair.Value == before[pair.Key.InstanceGuid]), "undo did not snapshot original pivots once");
             Assert(moves.All(move => objects[move.Id].Attributes.Pivot == new PointF((float)move.Pivot.X, (float)move.Pivot.Y)), "emitted pivots were not applied");
         });
+        Check("Format undo IDs describe only the moved objects and a redundant swap stays clean", () =>
+        {
+            var (document, objects, moves) = ApplyFixture();
+            var moved = moves[0];
+            var target = objects[moved.Id];
+            var original = target.Attributes.Pivot;
+            Assert(FormatApplier.Apply(document, new[] { moved }, objects, out var status), status);
+            var record = document.UndoUtil.Records.Single();
+            Assert(record.GetType().FullName == "HopperFormat.FormatUndoRecord"
+                && record.GetType().GetProperty("HopperLayoutObjectIds")?.GetValue(record) is Guid[] ids
+                && ids.SequenceEqual(new[] { moved.Id }), "HopperGroup cannot identify the affected object");
+            target.Attributes.Pivot = original;
+            document.IsModified = false;
+            record.Undo(document);
+            record.Redo(document);
+            Assert(!document.IsModified, "an unchanged pivot marked the document modified");
+        });
         Check("Pivot mismatch restores every original and records no undo event", () =>
         {
             var (document, objects, moves) = ApplyFixture();
