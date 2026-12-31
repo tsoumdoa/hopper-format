@@ -199,6 +199,25 @@ internal static partial class SessionTests
             f.Document.UndoUtil.Reject = false; f.Session.Run(); f.Session.Run();
             Assert(f.Session.Diagnostics.Report().Contains("Outcome=NoChanges"), "successful retry left stale failure");
         });
+        foreach (bool all in new[] { false, true })
+            Check(form, "Only a format that changes something marks the document modified (all groups: " + all + ")", f =>
+            {
+                if (all) { AddGroup(f); f.Document.SelectedObjects(); }
+                void Format() { if (all) f.Session.RunAll(); else f.Session.Run(); }
+                f.Document.UndoUtil.Reject = true;
+                Format();
+                Assert(f.Session.Diagnostics.Outcome == FormatOutcome.RolledBack && !f.Document.IsModified, "a rolled back format marked the document");
+                f.Document.UndoUtil.Reject = false;
+                f.Document.UndoUtil.OnRecord = () => Assert(!f.Document.IsModified, "marked before the format was recorded");
+                Format();
+                Assert(f.Session.LastMoves > 0 && f.Document.IsModified, "a format left the document unmodified");
+                f.Document.IsModified = false; // Saved.
+                Format();
+                Assert(f.Session.Diagnostics.Outcome == FormatOutcome.NoChanges && !f.Document.IsModified, "a no-op marked the document");
+                f.Document.UndoUtil.Records.Single().Undo();
+                Format();
+                Assert(f.Session.LastMoves > 0 && f.Document.IsModified, "formatting again after undo left the document unmodified");
+            });
         PanelTests(form);
         DrawingPeerTests(form);
         return _failures;

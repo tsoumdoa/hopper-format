@@ -94,6 +94,9 @@ namespace HopperFormat
                 Grasshopper.Instances.RedrawCanvas();
                 return false;
             }
+            // Recording an undo event does not mark the document modified; without
+            // this, closing a saved definition would drop the new layout silently.
+            document.Modified();
             status = $"Formatted {(formatAll ? "all groups" : containsGroups ? "groups" : "selection")} · {moves.Count} moves";
             if (resized > 0) status += $" · {resized} panel{(resized == 1 ? "" : "s")} resized";
             Grasshopper.Instances.RedrawCanvas();

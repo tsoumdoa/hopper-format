@@ -133,6 +133,8 @@ namespace Grasshopper.Kernel
 
     internal sealed class GH_Document
     {
+        internal bool IsModified;
+        internal void Modified() => IsModified = true;
         internal bool FailSolutionState;
         internal GH_ProcessStep SolutionState => FailSolutionState
             ? throw new InvalidOperationException("injected solution state failure") : GH_ProcessStep.PostProcess;

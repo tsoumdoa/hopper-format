@@ -33,6 +33,7 @@ internal static partial class SessionTests
             Assert(f.Session.LastMoves == 0 && f.Session.Status == "Formatted selection · 0 moves · 1 panel resized"
                 && f.Session.Diagnostics.Outcome == FormatOutcome.Applied && f.Session.Diagnostics.Report().Contains("ResizedPanels=1"),
                 "resize-only run counted as a move or no-op");
+            Assert(f.Document.IsModified, "resizing a panel left the document unmodified");
             var record = f.Document.UndoUtil.Records.Single();
             Assert(record.Layouts.Count == 1 && record.Before.Count == 0, "wrong resize action");
             f.Session.Run();
